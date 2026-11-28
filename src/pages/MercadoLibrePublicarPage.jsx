@@ -343,7 +343,7 @@ function Modelo({ m, tienda }) {
     <div className="mb-3 rounded-md border border-line bg-paper-100 px-4 py-3 text-xs text-ink-700">
       <p>
         <strong>Modelo:</strong> {m.titulo} ({m.itemId}) · categoría {m.categoriaId} · tipo {m.tipo}
-        {m.tresCuotas ? " · con 3 cuotas" : ""}{m.genero ? ` · género ${m.genero}` : ""} · {m.guia ? `guía de talles "${m.guia.nombre}" (${m.guia.talles.join(", ")})` : "sin guía de talles"}
+        {m.tresCuotas ? " · con 3 cuotas" : ""}{m.genero ? ` · género ${m.genero}` : ""}{m.dominio ? ` · dominio ${m.dominio}` : ""}
       </p>
       <p className="mt-1">Tienda: {tienda.productos} productos leídos{tienda.fallidos > 0 && <span className="text-brick-600"> · {tienda.fallidos} no se pudieron leer</span>}</p>
     </div>
@@ -397,6 +397,7 @@ function Producto({ p, aj, ajustar, validacion }) {
         <div className="space-y-4 border-t border-line px-4 py-4">
           {p.problemas.length > 0 && <div><Problemas lista={p.problemas} /></div>}
           {p.avisos.map((a, i) => <p key={i} className="text-xs text-brass-600">{a}</p>)}
+          {p.guia && <p className="text-xs text-ink-700">Guía de talles: "{p.guia.nombre}" — {p.guia.accion === "reusar" ? `se reusa la guía ${p.guia.chartId}` : p.guia.accion === "creada" ? `creada (${p.guia.chartId})` : "se crea al publicar"}</p>}
           {p.familyName !== null && (
             <>
               <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
