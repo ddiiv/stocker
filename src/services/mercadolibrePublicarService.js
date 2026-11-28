@@ -3,8 +3,9 @@
  *
  * El dueño elige productos y Stocker crea las publicaciones. Todo lo que no es
  * del producto —categoría, tipo de publicación, ficha técnica, envío, garantía
- * y guía de talles— se COPIA de una publicación suya que él elige de modelo: así
- * no hay que adivinar qué pide cada categoría.
+ * y dominio— se COPIA de una publicación suya que él elige de modelo: así no hay
+ * que adivinar qué pide cada categoría. La guía de talles NO: sale de la guía de
+ * isu del producto y se crea en ML (mercadolibreGuiasService).
  *
  * La cuenta publica con el modelo User Products: un ítem por variante (color ×
  * talle) con `family_name`, SIN `title` ni `variations`. Ver
@@ -22,9 +23,10 @@
 
 const axios = require('axios');
 const { Op } = require('sequelize');
-const { MercadoLibreAccount, MercadoLibreLink, Product, ProductVariant } = require('../models');
+const { MercadoLibreAccount, MercadoLibreLink, MercadoLibreGuia, Product, ProductVariant } = require('../models');
 const stockService = require('./stockService');
 const ml = require('./mercadolibreService');
+const guiasMl = require('./mercadolibreGuiasService');
 const { ejesDe } = require('./tiendaService');
 const { cantidadesPublicables } = require('./stockPublicableService');
 const { NO_ES_FERIA } = require('../utils/feria');
@@ -202,26 +204,38 @@ const TIMEOUT_TIENDA_MS = 10000;
 /*
  * SKU de variante → fotos de SU color.
  *
- * Las propias del color; si no tiene, las generales (la exhibición sin color).
- * Nunca las de otro color: una remera negra publicada con la foto de la blanca
- * es una venta que vuelve. Sin ninguna, queda vacío y esa variante no se publica
- * (ML exige foto).
+ * Las propias del color, después las generales cargadas a mano y al final las
+ * que dibuja la tienda (tarjeta de colores y guía de talles, `auto`). Nunca las
+ * de otro color: una remera negra publicada con la foto de la blanca es una
+ * venta que vuelve. Sin ninguna foto real (propia o general a mano) queda vacío
+ * y esa variante no se publica: ML exige foto y la guía no puede ser la portada.
+ * Devuelve [sku, { urls, autos }], con `autos` = cuántas del final son de la tienda.
  */
 function fotosPorColor(detalle, fotosUrl) {
   // .jpg: ML sólo acepta JPG y PNG, y la API de la tienda convierte la .webp al pedirla así.
   // shortcut: un CDN que sólo tenga .webp no sirve acá; ahí hay que subir también las .jpg.
   const url = (f) => `${fotosUrl}/${f.clave}-1200.jpg`;
   const exhibicion = detalle.exhibicion || [];
-  const generales = exhibicion.filter((f) => !f.color).map(url);
+  const generales = exhibicion.filter((f) => !f.color && !f.auto).map(url);
+  // La API ya las da en orden: colores y después guía.
+  const autos = exhibicion.filter((f) => !f.color && f.auto).map(url);
   const salida = [];
   for (const v of detalle.variantes || []) {
     const propias = v.color ? [
       ...exhibicion.filter((f) => f.color === v.color).map(url),
       ...((detalle.colores || []).find((c) => c.clave === v.color)?.fotos || []).map(url),
     ] : [];
-    salida.push([v.sku, [...new Set(propias.length ? propias : generales)]]);
+    const reales = [...new Set([...propias, ...generales])];
+    salida.push([v.sku, reales.length ? { urls: [...reales, ...autos], autos: autos.length } : { urls: [], autos: 0 }]);
   }
   return salida;
+}
+
+/** Hasta `max` fotos sin perder las `autos` del final (colores y guía): se recortan las reales. */
+function recortarFotos(urls, autos, max) {
+  if (urls.length <= max) return urls;
+  const quedan = Math.min(autos, max - 1); // al menos una real, que es la portada
+  return [...urls.slice(0, max - quedan), ...urls.slice(urls.length - quedan)];
 }
 
 /** Lee todo el catálogo de la tienda (pública, sin clave) y arma el índice por SKU. */
@@ -237,16 +251,17 @@ function indiceDeFotos(tienda, fotosUrl, { http = axios, esperar = dormir } = {}
       throw Object.assign(new Error(`No se pudo leer la tienda (${tienda}): ${e.message}`), { status: 502 });
     }
     const porSku = new Map();
+    const guiasPorSku = new Map(); // SKU → la guía de talles de isu del producto (o null)
     let fallidos = 0;
     await ml.enParalelo(Array.isArray(lista) ? lista : [], PEDIDOS_TIENDA, async (p) => {
       try {
         const detalle = await get(`/v1/productos/${encodeURIComponent(p.slug)}`);
-        for (const [sku, fotos] of fotosPorColor(detalle, fotosUrl)) porSku.set(sku, fotos);
+        for (const [sku, fotos] of fotosPorColor(detalle, fotosUrl)) { porSku.set(sku, fotos); guiasPorSku.set(sku, detalle.guiaTalles || null); }
       } catch { fallidos += 1; }
     });
     // Un índice con huecos no se guarda: esos productos saldrían "sin fotos" durante 15 minutos aunque las tengan.
     if (fallidos) cache.delete(clave);
-    return { porSku, productos: Array.isArray(lista) ? lista.length : 0, fallidos };
+    return { porSku, guiasPorSku, productos: Array.isArray(lista) ? lista.length : 0, fallidos };
   });
 }
 
@@ -255,7 +270,7 @@ function indiceDeFotos(tienda, fotosUrl, { http = axios, esperar = dormir } = {}
 // Lo propio de cada variante: se arma aparte, nunca se copia del modelo.
 const ATRIBUTOS_PROPIOS = new Set(['COLOR', 'MAIN_COLOR', 'SIZE', 'SELLER_SKU', 'GTIN', 'SIZE_GRID_ROW_ID', 'SIZE_GRID_ID']);
 
-const normalizarTalle = (t) => String(t ?? '').trim().toUpperCase().replace(/\s+/g, ' ');
+const { normalizarTalle, leerGuia } = guiasMl;
 
 /** El error de ML tal cual: mensaje + cada causa. El detalle crudo va aparte para quien quiera verlo. */
 function textoDeError(err) {
@@ -264,21 +279,6 @@ function textoDeError(err) {
   const causas = (d.cause || []).map((c) => (c?.message || c?.code || JSON.stringify(c)));
   const cabeza = d.message || d.error || err.message;
   return `ML ${err.response.status}: ${[cabeza, ...causas].filter(Boolean).join(' | ')}`;
-}
-
-async function leerGuia(gridId, headers, http) {
-  const { data } = await http.get(`${ML_API}/catalog/charts/${gridId}`, { headers });
-  const filas = {};
-  const nombres = {}; // el talle como lo escribe la guía: SIZE tiene que ser idéntico (si no, ML da el warning 2615 y pausa)
-  for (const f of data.rows || []) {
-    const talle = (f.attributes || []).find((a) => a.id === 'SIZE');
-    const nombre = talle?.values?.[0]?.name ?? talle?.value_name;
-    if (nombre != null && f.id) {
-      filas[normalizarTalle(nombre)] = String(f.id);
-      nombres[normalizarTalle(nombre)] = String(nombre);
-    }
-  }
-  return { id: String(gridId), nombre: data.names?.MLA || data.name || null, filas, nombres };
 }
 
 /*
@@ -296,16 +296,13 @@ async function leerModelo(itemId, { headers, http = ml.httpML, mlUserId = null }
     throw error400('La publicación modelo no es de la cuenta de Mercado Libre conectada.');
   }
   const atributos = [];
-  let sizeGridId = null;
   for (const a of item.attributes || []) {
     const valor = a.value_name ?? a.values?.[0]?.name;
-    if (a.id === 'SIZE_GRID_ID') { sizeGridId = valor || a.value_id || null; continue; }
     if (ATRIBUTOS_PROPIOS.has(a.id) || ATRIBUTO_DE_ML.test(a.id) || valor == null || valor === '') continue;
     atributos.push(a.value_id && a.value_id !== '-1'
       ? { id: a.id, value_id: String(a.value_id), value_name: String(valor) }
       : { id: a.id, value_name: String(valor) });
   }
-  const guia = sizeGridId ? await leerGuia(sizeGridId, headers, http) : null;
   let maxFotos = TOPE_FOTOS_DEFECTO;
   try {
     const { data: cat } = await http.get(`${ML_API}/categories/${item.category_id}`, { headers });
@@ -320,11 +317,12 @@ async function leerModelo(itemId, { headers, http = ml.httpML, mlUserId = null }
     precio: item.price ?? null,
     link: item.permalink || null,
     categoriaId: item.category_id,
+    // El dominio decide qué medidas acepta la guía de talles de ML: va sin el "MLA-" (T_SHIRTS).
+    dominio: guiasMl.dominioSinSitio(item.domain_id) || null,
     tipo: item.listing_type_id,
     tresCuotas: tiene3Cuotas(item),
     genero: atributos.find((a) => a.id === 'GENDER')?.value_name || null,
     atributos,
-    guia,
     envio: { mode: envio.mode || 'me2', logistic_type: envio.logistic_type || null, local_pick_up: envio.local_pick_up ?? null },
     saleTerms: (item.sale_terms || [])
       .filter((t) => TERMINOS_COPIABLES.has(t.id) && (t.value_name != null || t.value_id != null))
@@ -371,7 +369,8 @@ function recortarFamilyName(nombre) {
  *
  *   productos   lo que eligió el usuario [{ skuAgrupador, familyName?, descripcion?, extra? }]
  *   datos       lo de Stocker por skuAgrupador: { titulo, descripcion, costo, variantes:[{ sku, color, talle, stock, costo, esPack }] }
- *   fotos       Map SKU → [url]
+ *   fotos       Map SKU → { urls, autos }
+ *   guias       Map skuAgrupador → la guía de ML resuelta (resolverGuias); sin entrada: SIN_GUIA_ISU
  *   publicados  Map SKU → { mlItemId, permalink } (lo que ya está en ML)
  *
  * Cada variante sale con `problemas` y `publicable`. Todo problema bloquea esa
@@ -382,10 +381,10 @@ function recortarFamilyName(nombre) {
  * `propios`: skuAgrupador → la publicación que ese producto YA tiene en ML
  * (leída como modelo), o { error } si no se pudo leer. Un producto con alguna
  * variante publicada no abre otra familia: las que faltan se suman a la suya,
- * con SU family_name, categoría, ficha y guía de talles, que es lo que hace que
+ * con SU family_name, categoría y ficha, que es lo que hace que
  * ML las agrupe en la misma publicación. El modelo elegido es para los nuevos.
  */
-function armarVista({ productos, datos, parametros: params, modelo: elegido, propios = new Map(), fotos, publicados }) {
+function armarVista({ productos, datos, parametros: params, modelo: elegido, propios = new Map(), fotos, publicados, guias = new Map() }) {
   return productos.map((pedido) => {
     const d = datos.get(pedido.skuAgrupador);
     const propio = propios.get(pedido.skuAgrupador) || null;
@@ -414,6 +413,7 @@ function armarVista({ productos, datos, parametros: params, modelo: elegido, pro
         ? `Este producto ya tiene publicación en Mercado Libre pero no se pudo leer (${propio.error}): probá de nuevo en un rato.`
         : 'Este producto ya tiene una publicación del formato viejo (con las variantes adentro): las que faltan se agregan a mano en Mercado Libre.')
       : null;
+    const guia = guias.get(pedido.skuAgrupador) || { problemas: [problema('SIN_GUIA_ISU', 'El producto no tiene guía de talles en isu: Mercado Libre la exige en ropa. Asignale una en el backoffice de isu.')], filas: {}, nombres: {} };
     const costoProducto = Number(d.costo) || 0;
     const [suPublico, elDelModelo] = [publicoDe(d.genero), publicoDe(modelo.genero)];
     // Un producto unisex puede ir con cualquier modelo (se avisa); uno de hombre, mujer o niños, sólo con uno de su público.
@@ -424,33 +424,36 @@ function armarVista({ productos, datos, parametros: params, modelo: elegido, pro
     const variantes = d.variantes.map((v) => {
       const costo = Number(v.costo) > 0 ? Number(v.costo) : costoProducto;
       const precio = costo > 0 ? precioMl(costo, p) : null;
-      const urls = fotos.get(v.sku) || [];
-      const fila = modelo.guia ? (modelo.guia.filas[normalizarTalle(v.talle)] || null) : null;
-      const talleGuia = fila ? modelo.guia.nombres[normalizarTalle(v.talle)] : null;
+      const { urls, autos } = fotos.get(v.sku) || { urls: [], autos: 0 };
+      const talleGuia = guia.nombres[normalizarTalle(v.talle)] ?? null; // el talle de isu tal cual: el SIZE de la variante tiene que ser idéntico
+      const fila = guia.filas[normalizarTalle(v.talle)] || null; // sin fila todavía si la guía se crea al publicar
       const ya = publicados.get(v.sku);
       const problemas = [];
       if (v.esPack) problemas.push(problema('ES_PACK', 'Es un pack: se publica a mano.'));
       if (!precio) problemas.push(problema('SIN_COSTO', 'No tiene costo cargado en Stocker (ni la variante ni el producto).'));
       if (!urls.length) problemas.push(problema('SIN_FOTOS', 'La tienda no tiene fotos de este color ni generales para este SKU.'));
-      if (modelo.guia && !fila) problemas.push(problema('TALLE_FUERA_DE_GUIA', `El talle "${v.talle ?? ''}" no está en la guía de talles del modelo.`));
+      if (!guia.problemas.length && talleGuia == null) problemas.push(problema('TALLE_FUERA_DE_GUIA', `El talle "${v.talle ?? ''}" no está en la guía de talles de isu del producto.`));
       // El precio sobre el umbral cuenta 3 cuotas a 8,5 %: sólo valen si el modelo es Premium con el tag. Si no, ML cobraría otra cosa.
       if (precio?.llevaCuotas && !(modelo.tipo === 'gold_pro' && modelo.tresCuotas)) {
         problemas.push(problema('MODELO_SIN_3_CUOTAS', 'Este precio cuenta 3 cuotas sin interés, pero la publicación modelo no es Premium con el tag de 3 cuotas: elegí un modelo que lo sea.'));
       }
       return {
         sku: v.sku, color: v.color, talle: v.talle, stock: v.stock, costo,
-        precio, fotos: urls.slice(0, modelo.maxFotos), filaGuia: fila, talleGuia,
+        precio, fotos: recortarFotos(urls, autos, modelo.maxFotos), filaGuia: fila, talleGuia,
         yaPublicada: ya ? { itemId: ya.mlItemId, link: ya.permalink || ml.enlaceDe(ya.mlItemId) } : null,
         problemas,
-        publicable: !ya && !problemas.length && !generoDistinto && !sinPropia,
+        publicable: !ya && !problemas.length && !generoDistinto && !sinPropia && !guia.problemas.length,
       };
     });
     if (modelo.tipo === 'gold_pro' && variantes.some((v) => v.precio && !v.precio.llevaCuotas)) {
       avisos.push('Bajo el umbral de envío gratis se publica como Clásica (sin cuotas), porque el precio no las cubre.');
     }
+    if (guia.accion === 'crear') avisos.push(`La guía de talles "${guia.nombre}" se crea en Mercado Libre al publicar.`);
+    if (guia.accion === 'reusar') avisos.push(`Usa la guía de talles ya creada en Mercado Libre (${guia.chartId}, "${guia.nombre}"): coincide con la de isu.`);
     return {
       skuAgrupador: pedido.skuAgrupador,
       familyName,
+      guia: guia.accion ? { accion: guia.accion, nombre: guia.nombre, chartId: guia.chartId || null, hash: guia.hash } : null,
       descripcion: pedido.descripcion != null ? textoPlano(pedido.descripcion) : textoPlano(d.descripcion),
       extraPct,
       costo: costoProducto,
@@ -460,7 +463,8 @@ function armarVista({ productos, datos, parametros: params, modelo: elegido, pro
       problemas: [
         ...(variantes.length ? [] : [problema('SIN_VARIANTES', 'No tiene variantes activas.')]),
         ...(sinPropia ? [sinPropia] : []),
-        ...(generoDistinto ? [problema('GENERO_DISTINTO', `Este producto es de ${d.genero} y la publicación modelo es de ${modelo.genero}: elegí un modelo de ${d.genero} (el género y la guía de talles se copian del modelo).`)] : []),
+        ...guia.problemas,
+        ...(generoDistinto ? [problema('GENERO_DISTINTO', `Este producto es de ${d.genero} y la publicación modelo es de ${modelo.genero}: elegí un modelo de ${d.genero} (el género se copia del modelo).`)] : []),
       ],
       publicables: variantes.filter((v) => v.publicable).length,
       variantes,
@@ -473,7 +477,7 @@ function armarVista({ productos, datos, parametros: params, modelo: elegido, pro
  *
  * Sin `title` ni `variations`: con la cuenta en el modelo nuevo, ML da 400 si
  * van. Las fotos del color van en cada ítem. SIZE_GRID_ROW_ID es de la fila del
- * talle en la guía del modelo. El tag de 3 cuotas va cuando el precio las
+ * talle en la guía de ML del producto (la de isu hecha guía nativa). El tag de 3 cuotas va cuando el precio las
  * cubre (la vista bloquea la variante si el modelo no es Premium con el tag);
  * sin cuotas, el tipo Premium (que trae 6 por defecto) baja a Clásica para que
  * el precio calculado sea el que se cobra.
@@ -486,8 +490,9 @@ function armarItem({ modelo, producto, variante }) {
   if (variante.colorMl) atributos.push({ ...variante.colorMl });
   else if (variante.color) atributos.push({ id: 'COLOR', value_name: String(variante.color) });
   if (variante.talle) atributos.push({ id: 'SIZE', value_name: String(variante.talleGuia || variante.talle) });
-  if (modelo.guia) {
-    atributos.push({ id: 'SIZE_GRID_ID', value_name: modelo.guia.id });
+  // La guía de ML creada desde la de isu del producto, y la fila de SU talle (no la del modelo).
+  if (producto.guia?.chartId && variante.filaGuia) {
+    atributos.push({ id: 'SIZE_GRID_ID', value_name: producto.guia.chartId });
     atributos.push({ id: 'SIZE_GRID_ROW_ID', value_name: variante.filaGuia });
   }
   atributos.push({ id: 'SELLER_SKU', value_name: variante.sku });
@@ -756,6 +761,81 @@ async function validarItems({ items, http = ml.httpML, headers, esperar = dormir
   return { porSku };
 }
 
+// ── La guía de talles de ML, desde la de isu ──────────────────────
+
+const TTL_SPECS_MS = 60 * 60 * 1000;
+const problemaGuia = (guia, codigo, mensaje) => ({ ...guia, problemas: [...(guia.problemas || []), problema(codigo, mensaje)] });
+
+/*
+ * Por producto, la guía de ML que le toca: Map skuAgrupador → { problemas, nombre, hash,
+ * accion: 'crear' | 'reusar' | 'creada', chartId, filas (talle → id de fila), nombres (talle → como lo escribe la guía) }.
+ *
+ * Mismo hash (dominio, género, talles, medidas, valores): se reusa la guía que ya está
+ * en la tabla; otro hash: guía nueva. `crearDe` son los productos para los que se crea de
+ * verdad en ML (sólo al publicar): sin ella (vista previa, validar) no se crea nada, sólo se
+ * lee. La guía de ML se lee siempre que existe y se compara con la de isu: si difiere,
+ * GUIA_ML_DISTINTA y no se publica.
+ */
+async function resolverGuias({ businessId, productos, datos, guiasIsu, modeloDe, headers, http = ml.httpML, crearDe = new Set() }) {
+  const memo = new Map(); // dominio|hash → resolución: dos productos con la misma guía comparten la creación
+  const resolver = async (skuAgrupador, d) => {
+    const guiaIsu = d.variantes.map((v) => guiasIsu.get(v.sku)).find(Boolean);
+    if (!guiaIsu) return { problemas: [problema('SIN_GUIA_ISU', 'El producto no tiene guía de talles en isu: Mercado Libre la exige en ropa. Asignale una en el backoffice de isu.')], filas: {}, nombres: {} };
+    const modelo = modeloDe(skuAgrupador);
+    const base = { problemas: [], filas: {}, nombres: {} };
+    if (!modelo.dominio) return problemaGuia(base, 'SIN_DOMINIO_ML', 'La publicación modelo no trae dominio (domain_id): no se sabe qué medidas acepta la guía de ML.');
+    let specs;
+    try {
+      specs = await conCache(`specs:${modelo.dominio}`, TTL_SPECS_MS, () => guiasMl.leerEspecificaciones(modelo.dominio, headers, http));
+    } catch (e) {
+      return problemaGuia(base, 'ESPECIFICACIONES_ML', `No se pudo leer qué medidas acepta Mercado Libre para ${modelo.dominio} (${textoDeError(e)}).`);
+    }
+    const arm = guiasMl.armarGuia({ guiaIsu, dominio: modelo.dominio, specs, modelo });
+    if (arm.problemas.length) return { ...base, problemas: arm.problemas, nombre: arm.nombre, hash: arm.hash };
+    const clave = `${modelo.dominio}|${arm.hash}|${crearDe.has(skuAgrupador)}`;
+    if (!memo.has(clave)) memo.set(clave, resolverUna({ businessId, arm, dominio: modelo.dominio, specs, headers, http, crear: crearDe.has(skuAgrupador) }));
+    return memo.get(clave);
+  };
+  const salida = new Map();
+  for (const { skuAgrupador } of productos) {
+    const d = datos.get(skuAgrupador);
+    if (d) salida.set(skuAgrupador, await resolver(skuAgrupador, d));
+  }
+  return salida;
+}
+
+async function resolverUna({ businessId, arm, dominio, specs, headers, http, crear }) {
+  const idsMedida = new Set([...specs.medidas.values()].flatMap((m) => [m.desde, m.hasta].filter(Boolean)));
+  const guia = { problemas: [], nombre: arm.nombre, hash: arm.hash, filas: {}, nombres: {}, chartId: null, accion: null };
+  // Las talles de isu, para que la vista sepa cuáles cubre aunque la guía todavía no exista en ML.
+  for (const t of arm.talles) guia.nombres[normalizarTalle(t)] = t;
+  const leerYComparar = async (chartId, accion) => {
+    let nativa;
+    try {
+      nativa = await leerGuia(chartId, headers, http);
+    } catch (e) {
+      return problemaGuia(guia, 'GUIA_ML_ILEGIBLE', `No se pudo leer la guía ${chartId} de Mercado Libre (${textoDeError(e)}).`);
+    }
+    const dif = guiasMl.compararGuias({ esperado: arm.esperado, nombresMedida: arm.nombresMedida, idsMedida }, nativa);
+    if (dif.length) {
+      return problemaGuia(guia, 'GUIA_ML_DISTINTA', `La guía ${chartId} de Mercado Libre no coincide con la de isu: ${dif.slice(0, 5).join(' ')}${dif.length > 5 ? ` (y ${dif.length - 5} más)` : ''} Sin publicar hasta que coincidan.`);
+    }
+    return { ...guia, accion, chartId, filas: nativa.filas, nombres: nativa.nombres };
+  };
+  const hecha = await MercadoLibreGuia.findOne({ where: { businessId, hash: arm.hash } });
+  if (hecha) return leerYComparar(hecha.chartId, 'reusar');
+  if (!crear) return { ...guia, accion: 'crear' };
+  let chartId;
+  try {
+    chartId = await guiasMl.crearGuia(arm.payload, headers, http);
+  } catch (e) {
+    return problemaGuia(guia, 'GUIA_ML_NO_CREADA', `Mercado Libre no aceptó crear la guía de talles (${textoDeError(e)}).`);
+  }
+  // Sin este registro, la próxima tanda crearía otra igual (las guías de ML no se borran).
+  await MercadoLibreGuia.create({ businessId, hash: arm.hash, dominio, chartId, nombre: arm.nombre });
+  return leerYComparar(chartId, 'creada');
+}
+
 // ── Las tres entradas con base de datos ───────────────────────────
 
 const TTL_MODELO_MS = 5 * 60 * 1000;
@@ -818,7 +898,7 @@ async function datosDeStocker(businessId, skus) {
 }
 
 /** Todo lo que hace falta para armar la vista; `fresco` vuelve a leer lo ya publicado (al publicar de verdad). */
-async function prepararVista(businessId, pedido, { fresco = false, http } = {}) {
+async function prepararVista(businessId, pedido, { fresco = false, http, crearGuias = false } = {}) {
   const { productos, modeloItemId } = validarPedido(pedido);
   const cuenta = await cuentaDe(businessId);
   const params = parametrosDe(cuenta);
@@ -842,7 +922,17 @@ async function prepararVista(businessId, pedido, { fresco = false, http } = {}) 
       propios.set(skuAgrupador, { error: e.message });
     }
   }
-  const vista = armarVista({ productos, datos, parametros: params, modelo, propios, fotos: indice.porSku, publicados });
+  // El modelo de cada producto: su propia publicación si ya tiene una, o el elegido.
+  const modeloDe = (sku) => { const m = propios.get(sku); return m && !m.error ? m : modelo; };
+  const resolver = (crearDe) => resolverGuias({ businessId, productos, datos, guiasIsu: indice.guiasPorSku, modeloDe, headers, http, crearDe });
+  const armar = (guias) => armarVista({ productos, datos, parametros: params, modelo, propios, fotos: indice.porSku, publicados, guias });
+  let guias = await resolver(new Set());
+  let vista = armar(guias);
+  if (crearGuias) {
+    // Recién acá se crea en ML, y sólo la de los productos que van a publicar algo: las guías no se borran.
+    const aCrear = new Set(vista.filter((p) => p.publicables && guias.get(p.skuAgrupador)?.accion === 'crear').map((p) => p.skuAgrupador));
+    if (aCrear.size) { guias = await resolver(aCrear); vista = armar(guias); }
+  }
   // Producto con publicación: cada variante nueva va con el color tal como ya figura en ML, y se avisa si hay colores repetidos.
   for (const prod of vista) {
     const m = propios.get(prod.skuAgrupador);
@@ -859,16 +949,14 @@ async function prepararVista(businessId, pedido, { fresco = false, http } = {}) 
       prod.avisos.push(`No se pudo leer cómo figuran los colores en Mercado Libre (${textoDeError(e)}): las variantes nuevas van con el nombre de Stocker.`);
     }
   }
-  // El modelo de cada producto: su propia publicación si ya tiene una, o el elegido.
-  const modeloDe = (prod) => { const m = propios.get(prod.skuAgrupador); return m && !m.error ? m : modelo; };
-  return { vista, modelo, modeloDe, params, headers, publicados, tienda: { url: params.tiendaUrl, fotosUrl: params.fotosUrl, productos: indice.productos, fallidos: indice.fallidos } };
+  return { vista, modelo, modeloDe: (prod) => modeloDe(prod.skuAgrupador), params, headers, publicados, tienda: { url: params.tiendaUrl, fotosUrl: params.fotosUrl, productos: indice.productos, fallidos: indice.fallidos } };
 }
 
 const resumenDeModelo = (m) => ({
   itemId: m.itemId, titulo: m.titulo, categoriaId: m.categoriaId, tipo: m.tipo, tresCuotas: m.tresCuotas, genero: m.genero,
   envio: m.envio, garantia: m.saleTerms, maxFotos: m.maxFotos,
   atributos: m.atributos.map((a) => ({ id: a.id, valor: a.value_name })),
-  guia: m.guia ? { id: m.guia.id, nombre: m.guia.nombre, talles: Object.keys(m.guia.filas) } : null,
+  dominio: m.dominio,
 });
 
 async function vistaPrevia(businessId, pedido) {
@@ -891,7 +979,48 @@ function itemsDe(vista, modeloDe, skus) {
 async function validar(businessId, pedido) {
   const { vista, modeloDe, headers } = await prepararVista(businessId, pedido);
   const skus = Array.isArray(pedido.skus) && pedido.skus.length ? pedido.skus.map(String) : null;
-  return validarItems({ items: itemsDe(vista, modeloDe, skus), headers });
+  const items = itemsDe(vista, modeloDe, skus);
+  // Sin guía en ML todavía (se crea al publicar) no hay SIZE_GRID_ID que validar.
+  const sinGuia = items.filter((i) => !i.payload.attributes.some((a) => a.id === 'SIZE_GRID_ID'));
+  const r = await validarItems({ items: items.filter((i) => !sinGuia.includes(i)), headers });
+  for (const { sku } of sinGuia) r.porSku[sku] = { ok: true, errores: [], avisos: ['No se validó: la guía de talles todavía no existe en Mercado Libre, se crea al publicar.'], sinValidar: true };
+  return r;
+}
+
+/*
+ * Lo que acepta ML para armar guías, por dominio, de las publicaciones modelo y/o
+ * de los dominios que se pidan. Sólo lee. Es para confirmar los nombres de las
+ * medidas y el formato de technical_specs con la cuenta real; `crudo` suma la respuesta tal cual.
+ */
+async function medidasDeDominios(businessId, { modelos = [], dominios = [], crudo = false, http = ml.httpML } = {}) {
+  const ids = [...new Set(modelos.map((m) => String(m).trim().toUpperCase()).filter(Boolean))];
+  if (ids.some((m) => !/^MLA\d+$/.test(m))) throw error400('Un modelo no es un id como MLA123456789.');
+  const doms = [...new Set(dominios.map((d) => guiasMl.dominioSinSitio(String(d).trim().toUpperCase())).filter(Boolean))];
+  if (doms.some((d) => !/^[A-Z0-9_]+$/.test(d))) throw error400('Un dominio no es como T_SHIRTS.');
+  if (!ids.length && !doms.length) throw error400('Pasá modelo (ids de publicaciones) o dominio (T_SHIRTS).');
+  const cuenta = await cuentaDe(businessId);
+  const headers = { Authorization: `Bearer ${await ml.tokenValido(cuenta)}` };
+  const salida = [];
+  const errores = [];
+  for (const id of ids) {
+    try {
+      const m = await conCache(`modelo:${businessId}:${id}`, TTL_MODELO_MS, () => leerModelo(id, { headers, mlUserId: cuenta.mlUserId }));
+      if (m.dominio) doms.push(m.dominio); else errores.push({ modelo: id, error: 'La publicación no trae domain_id.' });
+    } catch (e) { errores.push({ modelo: id, error: e.message }); }
+  }
+  for (const dominio of [...new Set(doms)]) {
+    try {
+      const sp = await conCache(`specs:${dominio}`, TTL_SPECS_MS, () => guiasMl.leerEspecificaciones(dominio, headers, http));
+      const fila = (a) => ({ id: a.id, nombre: a.nombre, valores: a.values.length });
+      salida.push({
+        dominio,
+        medidas: [...sp.medidas.values()].map((m) => ({ id: m.id, nombre: m.nombre, desde: m.desde, hasta: m.hasta, tieneTo: Boolean(m.hasta) })),
+        talle: sp.talle, requeridosDeFila: sp.filaRequeridos.map(fila), requeridosDeGuia: sp.guiaRequeridos.map(fila),
+        ...(crudo ? { crudo: sp.crudo } : {}),
+      });
+    } catch (e) { errores.push({ dominio, error: textoDeError(e) }); }
+  }
+  return { dominios: salida, errores };
 }
 
 /** Les pone a los ítems desviados de un color el COLOR que queda. Sólo toca ese atributo. */
@@ -959,7 +1088,7 @@ async function descontarPublicadas(businessId, pedido, { http } = {}) {
  * salteada (ya estaba), omitida (con sus problemas) o con el error de ML.
  */
 async function publicar(businessId, pedido, { onProgreso = () => {}, http } = {}) {
-  const { vista, modeloDe, headers, publicados } = await prepararVista(businessId, pedido, { fresco: true, http });
+  const { vista, modeloDe, headers, publicados } = await prepararVista(businessId, pedido, { fresco: true, http, crearGuias: true });
   const skus = Array.isArray(pedido.skus) && pedido.skus.length ? pedido.skus.map(String) : null;
   const items = itemsDe(vista, modeloDe, skus);
   const alCrear = ({ sku, itemId, titulo, descuentoPct, descuentoHasta }) => MercadoLibreLink.findOrCreate({
@@ -986,9 +1115,9 @@ async function publicar(businessId, pedido, { onProgreso = () => {}, http } = {}
 module.exports = {
   PARAMETROS_POR_DEFECTO,
   parametros, guardarParametros, validarParametros,
-  precioMl, fotosPorColor, indiceDeFotos, leerModelo, armarVista, armarItem,
+  precioMl, fotosPorColor, recortarFotos, indiceDeFotos, leerModelo, armarVista, armarItem,
   publicarItems, validarItems, con429, ponerDescuento, renovarDescuentos,
-  vistaPrevia, validar, publicar, validarPedido, descontarPublicadas, unificarColores, coloresPublicados,
+  vistaPrevia, validar, publicar, validarPedido, medidasDeDominios, resolverGuias, leerGuia, descontarPublicadas, unificarColores, coloresPublicados,
   // Para la administración de publicaciones (mercadolibreAdminService).
   textoDeError, aplicarColor, claveColor, tiene3Cuotas, precioConDescuento, DESCUENTO_MIN_PCT, TOPE_FAMILY_NAME,
   conCache, olvidar: (clave) => cache.delete(clave),

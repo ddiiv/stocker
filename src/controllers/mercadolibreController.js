@@ -211,6 +211,7 @@ const importarEstado = async (req, res, next) => {
  *
  * GET/PUT /mercadolibre/publicar/parametros   precio, tienda de las fotos
  * POST    /mercadolibre/publicar/vista-previa { productos, modeloItemId }
+ * GET     /mercadolibre/publicar/medidas      ?modelo=MLA1,MLA2&dominio=T_SHIRTS: las medidas que acepta ML (lectura)
  * POST    /mercadolibre/publicar/validar      igual + skus?: lo que diría ML, sin crear
  * POST    /mercadolibre/publicar              igual + skus?: arranca la tanda (202)
  * GET     /mercadolibre/publicar/estado       cómo viene la tanda
@@ -225,6 +226,14 @@ const publicarGuardarParametros = async (req, res, next) => {
 
 const publicarVistaPrevia = async (req, res, next) => {
   try { res.json(await mlPublicar.vistaPrevia(req.auth.businessId, req.body || {})); } catch (e) { next(e); }
+};
+
+// GET /mercadolibre/publicar/medidas?modelo=MLA1,MLA2&dominio=T_SHIRTS[&crudo=1]: lo que acepta ML para las guías (sólo lectura).
+const publicarMedidas = async (req, res, next) => {
+  try {
+    const lista = (v) => String(v || '').split(',').filter(Boolean);
+    res.json(await mlPublicar.medidasDeDominios(req.auth.businessId, { modelos: lista(req.query.modelo), dominios: lista(req.query.dominio), crudo: req.query.crudo === '1' }));
+  } catch (e) { next(e); }
 };
 
 const publicarValidar = async (req, res, next) => {
@@ -480,5 +489,5 @@ const notificacion = async (req, res) => {
 };
 
 module.exports = { status, authUrl, callback, disconnect, preview, sync, importarPedidos, getLocales, setLocales, listLinks, upsertLink, deleteLink, notificacion, cobertura, republicar, reactivar, importarEstado,
-  publicarParametros, publicarGuardarParametros, publicarVistaPrevia, publicarValidar, publicarDescuento, publicarUnificarColores, publicarTanda, publicarEstado,
+  publicarParametros, publicarGuardarParametros, publicarVistaPrevia, publicarMedidas, publicarValidar, publicarDescuento, publicarUnificarColores, publicarTanda, publicarEstado,
   adminVincular, adminDesvincular, adminListar, adminDescripcion, adminGuardarDescripcion, adminNombre, adminEstado, adminColores, adminCalcular, adminPreciosVista, adminPreciosAplicar, adminPreciosEstado };

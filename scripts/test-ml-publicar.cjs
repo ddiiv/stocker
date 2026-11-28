@@ -58,7 +58,7 @@ const sinEspera = async () => {};
   const cdn = 'https://fotos.test';
   const detalle = {
     sku: 'REM',
-    exhibicion: [{ clave: 'gen1', color: null }, { clave: 'neg0', color: 'negro' }],
+    exhibicion: [{ clave: 'gen1', color: null }, { clave: 'neg0', color: 'negro' }, { clave: 'col1', color: null, auto: true }],
     colores: [
       { clave: 'negro', fotos: [{ clave: 'neg1' }, { clave: 'neg2' }] },
       { clave: 'blanco', fotos: [{ clave: 'bla1' }] },
@@ -71,13 +71,18 @@ const sinEspera = async () => {};
   };
   const f = new Map(s.fotosPorColor(detalle, cdn));
   const u = (c) => `${cdn}/${c}-1200.jpg`;
-  chk('propias (la exhibición de su color primero)', [u('neg0'), u('neg1'), u('neg2')], f.get('REM-N-S'));
-  chk('propias de otro color: sólo las de él', [u('bla1')], f.get('REM-B-S'));
-  chk('sin propias: las generales', [u('gen1')], f.get('REM-R-S'));
-  chk('sin color: las generales', [u('gen1')], f.get('REM-X-S'));
-  chk('nunca las de otro color', false, f.get('REM-R-S').some((x) => /neg|bla/.test(x)));
+  chk('propias del color, después las generales y al final las de la tienda', [{ urls: [u('neg0'), u('neg1'), u('neg2'), u('gen1'), u('col1')], autos: 1 }], [f.get('REM-N-S')]);
+  chk('propias de otro color: sólo las de él (más generales y automáticas)', [u('bla1'), u('gen1'), u('col1')], f.get('REM-B-S').urls);
+  chk('sin propias: las generales y las automáticas', [u('gen1'), u('col1')], f.get('REM-R-S').urls);
+  chk('sin color: las generales y las automáticas', [u('gen1'), u('col1')], f.get('REM-X-S').urls);
+  chk('nunca las de otro color', false, f.get('REM-R-S').urls.some((x) => /neg|bla/.test(x)));
+  const soloAuto = new Map(s.fotosPorColor({ ...detalle, exhibicion: [{ clave: 'col1', color: null, auto: true }] }, cdn));
+  chk('sin fotos reales (sólo las automáticas): ninguna, no se publica', [{ urls: [], autos: 0 }, [u('bla1'), u('col1')]], [soloAuto.get('REM-R-S'), soloAuto.get('REM-B-S').urls]);
   const sinNada = new Map(s.fotosPorColor({ ...detalle, exhibicion: [] }, cdn));
-  chk('sin propias ni generales: ninguna', [], sinNada.get('REM-R-S'));
+  chk('sin propias ni generales: ninguna', { urls: [], autos: 0 }, sinNada.get('REM-R-S'));
+  chk('recortar: entra todo', [1, 2], s.recortarFotos([1, 2], 1, 3));
+  chk('recortar: se pierden reales y quedan las automáticas', ['r1', 'r2', 'c1', 'g1'], s.recortarFotos(['r1', 'r2', 'r3', 'r4', 'c1', 'g1'], 2, 4));
+  chk('recortar: siempre queda una real de portada', ['r1', 'g2', 'g3'], s.recortarFotos(['r1', 'r2', 'g1', 'g2', 'g3'], 3, 3));
 
   tit('Índice de la tienda (con la tienda falsa)');
   s.__limpiarCache();
@@ -110,20 +115,17 @@ const sinEspera = async () => {};
   const mlFalso = (extra = {}) => ({ get: async (url) => {
     if (url.includes('/items/MLA1')) {
       return { data: {
-        id: 'MLA1', seller_id: 77, title: 'Remera modelo', category_id: 'MLA109042', listing_type_id: 'gold_pro',
+        id: 'MLA1', seller_id: 77, title: 'Remera modelo', domain_id: 'MLA-T_SHIRTS', category_id: 'MLA109042', listing_type_id: 'gold_pro',
         tags: ['3x_campaign'], shipping: { mode: 'me2', logistic_type: 'xd_drop_off', free_shipping: false, dimensions: '1x1x1,1' },
         sale_terms: [{ id: 'WARRANTY_TYPE', value_id: '2230280', value_name: 'Garantía del vendedor' }, { id: 'INSTALLMENTS_CAMPAIGN', value_name: '3x_campaign' }],
         attributes: [
           { id: 'PACKAGE_WEIGHT', value_name: '300 g' }, { id: 'FILTRABLE_GENDER', value_name: 'Hombre' }, { id: 'IS_TOM_BRAND', value_name: 'No' },
           { id: 'BRAND', value_name: 'Isuwaya' }, { id: 'GENDER', value_id: '339665', value_name: 'Hombre' },
           { id: 'COLOR', value_name: 'Verde' }, { id: 'SELLER_SKU', value_name: 'VIEJO' }, { id: 'SIZE', value_name: 'M' },
-          { id: 'GTIN', value_name: '123' }, { id: 'MODEL', value_name: null }, { id: 'SIZE_GRID_ID', value_name: '555' },
+          { id: 'GTIN', value_name: '123' }, { id: 'MODEL', value_name: null },
         ],
         ...extra,
       } };
-    }
-    if (url.includes('/catalog/charts/555')) {
-      return { data: { id: 555, names: { MLA: 'Guía remeras' }, rows: ['S', 'M', 'L'].map((t, i) => ({ id: `555:${i + 1}`, attributes: [{ id: 'SIZE', values: [{ name: t }] }] })) } };
     }
     if (url.includes('/categories/')) return { data: { max_pictures_per_item_var: 3 } };
     throw new Error(`pedido inesperado ${url}`);
@@ -132,7 +134,7 @@ const sinEspera = async () => {};
   chk('copia categoría, tipo, tag de cuotas y fotos máximas', ['MLA109042', 'gold_pro', true, 3], [modelo.categoriaId, modelo.tipo, modelo.tresCuotas, modelo.maxFotos]);
   chk('no copia lo propio de cada variante ni lo vacío', ['BRAND', 'GENDER'], modelo.atributos.map((a) => a.id));
   chk('de las condiciones de venta copia sólo la garantía (la campaña de cuotas la pone ML)', ['WARRANTY_TYPE'], modelo.saleTerms.map((t) => t.id));
-  chk('guía: talle → fila', { S: '555:1', M: '555:2', L: '555:3' }, modelo.guia.filas);
+  chk('trae el dominio (sin el sitio) y no trae guía: sale de isu', ['T_SHIRTS', false], [modelo.dominio, 'guia' in modelo]);
   let ajena = 'aceptó';
   try { await s.leerModelo('MLA1', { headers: {}, http: mlFalso(), mlUserId: '99' }); } catch (e) { ajena = e.status; }
   chk('una publicación de otra cuenta se rechaza', 400, ajena);
@@ -151,16 +153,20 @@ const sinEspera = async () => {};
     ],
   }], ['SINCOSTO', { titulo: 'Sin costo', costo: 0, variantes: [{ sku: 'SC-1', color: 'negro', talle: 'S', stock: 1, costo: null }] }]]);
   const fotos = new Map(indice.porSku);
-  fotos.set('SC-1', [u('neg1')]);
-  fotos.set('REM-B-XXL', [u('bla1')]);
-  fotos.set('REM-N-M', [u('neg1')]);
-  fotos.set('REM-R-S', []); // la tienda no tiene fotos para este
-  fotos.set('REM-N-m', [u('neg1')]);
-  fotos.set('REM-N-L', [u('neg1'), u('neg2'), u('neg0'), u('gen1')]);
+  const real = (...urls) => ({ urls, autos: 0 });
+  fotos.set('SC-1', real(u('neg1')));
+  fotos.set('REM-B-XXL', real(u('bla1')));
+  fotos.set('REM-N-M', real(u('neg1')));
+  fotos.set('REM-R-S', real()); // la tienda no tiene fotos para este
+  fotos.set('REM-N-m', real(u('neg1')));
+  fotos.set('REM-N-L', { urls: [u('neg1'), u('neg2'), u('neg0'), u('gen1'), u('col1')], autos: 1 });
+  // La guía de isu ya resuelta por producto (resolverGuias): talle → fila de ML y talle como lo escribe la guía.
+  const guia555 = { problemas: [], nombre: 'Guía remeras', hash: 'h', accion: 'reusar', chartId: '555', filas: { S: '555:1', M: '555:2', L: '555:3' }, nombres: { S: 'S', M: 'M', L: 'L' } };
+  const guias = new Map([['REM', guia555], ['SINCOSTO', guia555]]);
   const publicados = new Map([['REM-B-S', { mlItemId: 'MLA9', permalink: 'https://ml/MLA9' }]]);
   const vista = s.armarVista({
     productos: [{ skuAgrupador: 'REM', extra: 10 }, { skuAgrupador: 'SINCOSTO' }, { skuAgrupador: 'FANTASMA' }],
-    datos, parametros: P, modelo, fotos, publicados,
+    datos, parametros: P, modelo, fotos, publicados, guias,
   });
   const rem = vista[0];
   const por = Object.fromEntries(rem.variantes.map((v) => [v.sku, v]));
@@ -184,13 +190,13 @@ const sinEspera = async () => {};
   chk('sin stock va con una unidad fantasma', 1, s.armarItem({ modelo, producto: rem, variante: por['REM-N-M'] }).available_quantity);
   chk('el talle se manda como lo escribe la guía', ['M', 'M'], [por['REM-N-m'].talleGuia, s.armarItem({ modelo, producto: rem, variante: por['REM-N-m'] }).attributes.find((a) => a.id === 'SIZE').value_name]);
   // Sobre el umbral el precio cuenta 3 cuotas: un modelo Clásica, o Premium sin el tag, no las da.
-  const vistaCon = (m) => s.armarVista({ productos: [{ skuAgrupador: 'REM' }], datos, parametros: P, modelo: m, fotos, publicados: new Map() })[0].variantes.find((x) => x.sku === 'REM-N-L');
+  const vistaCon = (m) => s.armarVista({ productos: [{ skuAgrupador: 'REM' }], datos, parametros: P, modelo: m, fotos, publicados: new Map(), guias })[0].variantes.find((x) => x.sku === 'REM-N-L');
   chk('modelo Clásica sobre el umbral: bloquea', ['MODELO_SIN_3_CUOTAS'], vistaCon({ ...modelo, tipo: 'gold_special' }).problemas.map((x) => x.codigo));
   chk('modelo Premium sin el tag: bloquea', ['MODELO_SIN_3_CUOTAS'], vistaCon({ ...modelo, tresCuotas: false }).problemas.map((x) => x.codigo));
   chk('modelo Premium con el tag: publicable', true, vistaCon(modelo).publicable);
 
   // El género y la guía se copian del modelo (acá, de Hombre): con un producto de otro público ML rechaza por el título.
-  const conGenero = (genero) => s.armarVista({ productos: [{ skuAgrupador: 'REM' }], datos: new Map([['REM', { ...datos.get('REM'), genero }]]), parametros: P, modelo, fotos, publicados: new Map() })[0];
+  const conGenero = (genero) => s.armarVista({ productos: [{ skuAgrupador: 'REM' }], datos: new Map([['REM', { ...datos.get('REM'), genero }]]), parametros: P, modelo, fotos, publicados: new Map(), guias })[0];
   chk('el modelo trae su género', 'Hombre', modelo.genero);
   chk('producto de mujer con modelo de hombre: no se publica nada y dice por qué', [['GENERO_DISTINTO'], 0], [conGenero('Mujer').problemas.map((x) => x.codigo), conGenero('Mujer').publicables]);
   chk('producto de niños con modelo de hombre: tampoco', ['GENERO_DISTINTO'], conGenero('Niños').problemas.map((x) => x.codigo));
@@ -200,7 +206,7 @@ const sinEspera = async () => {};
 
   // Un producto que ya tiene publicación: las variantes que faltan se suman a ESA (su family_name y su ficha), no al modelo elegido.
   const suya = { ...modelo, itemId: 'MLA9', familyName: 'ISU Remera Lisa Hombre Algodón', precio: 19999, link: 'https://ml/MLA9', categoriaId: 'MLA_SUYA', atributos: [{ id: 'BRAND', value_name: 'ISU' }] };
-  const conPropia = (propio) => s.armarVista({ productos: [{ skuAgrupador: 'REM', familyName: 'Otro título' }], datos, parametros: P, modelo, propios: new Map([['REM', propio]]), fotos, publicados })[0];
+  const conPropia = (propio) => s.armarVista({ productos: [{ skuAgrupador: 'REM', familyName: 'Otro título' }], datos, parametros: P, modelo, propios: new Map([['REM', propio]]), fotos, publicados, guias })[0];
   const sumada = conPropia(suya);
   chk('usa el título de la publicación que ya tiene, no el elegido', 'ISU Remera Lisa Hombre Algodón', sumada.familyName);
   chk('dice a cuál se suma', ['MLA9', 19999, true], [sumada.existente.itemId, sumada.existente.precio, sumada.avisos.some((a) => /ya tiene publicación/.test(a))]);
@@ -218,7 +224,7 @@ const sinEspera = async () => {};
   chk('color y talle de la variante, no los del modelo', ['negro', 'S'], [item.attributes.find((a) => a.id === 'COLOR').value_name, item.attributes.find((a) => a.id === 'SIZE').value_name]);
   chk('ficha técnica copiada', 'Isuwaya', item.attributes.find((a) => a.id === 'BRAND').value_name);
   chk('categoría, garantía y stock', ['MLA109042', 'WARRANTY_TYPE', 4], [item.category_id, item.sale_terms[0].id, item.available_quantity]);
-  chk('fotos de su color', [u('neg0'), u('neg1'), u('neg2')], item.pictures.map((x) => x.source));
+  chk('fotos de su color, recortadas al máximo (3) sin perder la automática del final', [u('neg0'), u('neg1'), u('col1')], item.pictures.map((x) => x.source));
   chk('descripción en texto plano', { plain_text: 'Algodón' }, item.description);
   chk('el tipo de logística del modelo no se manda (lo asigna ML)', ['me2', undefined], [item.shipping.mode, item.shipping.logistic_type]);
   chk('bajo el umbral: Clásica, sin tag ni envío gratis', ['gold_special', undefined, false], [item.listing_type_id, item.tags, item.shipping.free_shipping]);

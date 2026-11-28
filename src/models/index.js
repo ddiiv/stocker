@@ -937,6 +937,19 @@ const MercadoLibreLink = db.define('MercadoLibreLink', {
   descuentoHasta:  { type: DataTypes.DATE },
 }, { tableName: 'mercadolibre_links' });
 
+// ─── MercadoLibreGuia (guía de talles de isu ↔ guía nativa creada en ML) ─────
+// Las guías de ML no se editan: la identidad es un hash del contenido (dominio, género, talles, medidas y
+// valores). Mismo hash, misma guía en ML; otro hash, otra guía. No se borra nunca: es lo que evita crear
+// de nuevo una guía que ya existe. Ver mercadolibreGuiasService. La crea `sync` (tabla nueva).
+const MercadoLibreGuia = db.define('MercadoLibreGuia', {
+  id:         { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
+  businessId: { type: DataTypes.INTEGER, allowNull: false },
+  hash:       { type: DataTypes.STRING(64), allowNull: false },
+  dominio:    { type: DataTypes.STRING(80), allowNull: false },
+  chartId:    { type: DataTypes.STRING(30), allowNull: false },
+  nombre:     { type: DataTypes.STRING(80) },
+}, { tableName: 'mercadolibre_guias', indexes: [{ unique: true, fields: ['businessId', 'hash'] }] });
+
 /* ─── MercadoLibreMensaje (lo que escribe el comprador) ──────────
  *
  * Se guarda en Stocker en vez de leerse de ML cada vez que alguien abre la
@@ -2582,7 +2595,7 @@ module.exports = {
   Business, BusinessLocation, BusinessCuit, BusinessArcaConfig, ArcaToken, VariantType, VariantStock,
   ArcaIntento,
   MercadoLibreAccount,
-  MercadoLibreLink, MercadoLibreMensaje, MercadoLibreReclamo,
+  MercadoLibreLink, MercadoLibreGuia, MercadoLibreMensaje, MercadoLibreReclamo,
   PedidoPlataforma, PedidoPlataformaItem, PlataformaCobro,
   Role, Employee, EmployeeSession, SesionCuenta, PasswordResetCode, AccountChangeCode, Client,
   Product, ProductVariant, StockMovement, PrecioCambio, PrecioCambioDetalle,
