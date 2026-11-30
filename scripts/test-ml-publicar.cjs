@@ -297,17 +297,17 @@ const sinEspera = async () => {};
   const ahora = new Date('2026-11-11T15:00:00Z');
   const renovadas = [];
   const httpR = {
-    get: async () => ({ data: [
-      { code: 200, body: { id: 'MLA1', price: 900, original_price: 1000, status: 'active' } },
-      { code: 200, body: { id: 'MLA2', price: 1000, status: 'paused' } },
-      { code: 200, body: { id: 'MLA3', price: 1000, status: 'active' } },
-    ] }),
     post: async (url, c) => {
       if (url.includes('MLA3')) throw Object.assign(new Error('400'), { response: { status: 400, data: { message: 'no' } } });
       renovadas.push([c.deal_price, c.start_date, c.finish_date]); return { data: {} };
     },
   };
-  const rR = await s.renovarDescuentos({ businessId: 1 }, { http: httpR, esperar: sinEspera, ahora });
+  const leerR = async () => [
+    { id: 'MLA1', price: 900, original_price: 1000, status: 'active' },
+    { id: 'MLA2', price: 1000, status: 'paused' },
+    { id: 'MLA3', price: 1000, status: 'active' },
+  ];
+  const rR = await s.renovarDescuentos({ businessId: 1 }, { http: httpR, esperar: sinEspera, ahora, leerItems: leerR });
   MercadoLibreLink.findAll = findAllReal; mlSrv.tokenValido = tokenReal;
   chk('renueva la activa sobre el precio sin descuento, por 13 días', [[900, '2026-11-11T00:00:00', '2026-11-24T00:00:00']], renovadas);
   chk('cuenta renovadas y fallidas', { renovados: 1, fallaron: 1 }, rR);
@@ -317,9 +317,9 @@ const sinEspera = async () => {};
   const pubC = new Map([['AZ-S', { mlItemId: 'MLA10' }], ['AZ-M', { mlItemId: 'MLA11' }], ['AZ-L', { mlItemId: 'MLA30' }], ['NE-S', { mlItemId: 'MLA12' }], ['NE-M', { mlItemId: 'MLA40' }], ['VIEJA', { mlItemId: 'MLA5', mlVariationId: '9' }]]);
   const colorItem = { MLA10: { value_id: '52028', value_name: 'Azul' }, MLA11: { value_id: '52028', value_name: 'Azul' }, MLA30: { value_name: 'Azul marino' }, MLA12: { value_name: 'Negro' }, MLA40: { value_name: 'negro ' } };
   const pedidos = [];
-  const httpC = { get: async (url, o) => { pedidos.push(o.params.ids); return { data: o.params.ids.split(',').map((id) => ({ code: 200, body: { id, attributes: [{ id: 'COLOR', ...colorItem[id] }] } })) }; } };
+  const leerC = async (ids) => { pedidos.push(ids.join(',')); return ids.map((id) => ({ id, attributes: [{ id: 'COLOR', ...colorItem[id] }] })); };
   const varsC = [{ sku: 'AZ-S', color: 'Azul marino' }, { sku: 'AZ-M', color: 'Azul marino' }, { sku: 'AZ-L', color: 'Azul marino' }, { sku: 'NE-S', color: 'Negro' }, { sku: 'NE-M', color: 'Negro' }, { sku: 'VIEJA', color: 'Rojo' }, { sku: 'NUEVA', color: 'Azul marino' }];
-  const cols = await s.coloresPublicados({ variantes: varsC, publicados: pubC, headers: {}, http: httpC, esperar: sinEspera });
+  const cols = await s.coloresPublicados({ variantes: varsC, publicados: pubC, headers: {}, leerItems: leerC, esperar: sinEspera });
   const azul = cols.get('azul marino');
   chk('el color de la mayoría (con su value_id) es el que queda', { id: 'COLOR', value_id: '52028', value_name: 'Azul' }, azul.canonico);
   chk('el que se desvió queda para cambiar', [{ itemId: 'MLA30', de: 'Azul marino' }], azul.aCambiar);
@@ -328,7 +328,7 @@ const sinEspera = async () => {};
   const conColorMl = s.armarItem({ modelo: { ...modelo, guia: null }, producto: { familyName: 'X' }, variante: { color: 'Azul marino', colorMl: azul.canonico, sku: 'NUEVA', precio: { publicado: 1, llevaCuotas: false, llevaEnvio: false }, stock: 1, fotos: [] } });
   chk('la variante nueva va con el color tal como figura en ML', azul.canonico, conColorMl.attributes.find((a) => a.id === 'COLOR'));
   const empate = await s.coloresPublicados({ variantes: [{ sku: 'A', color: 'Azul' }, { sku: 'B', color: 'Azul' }], publicados: new Map([['A', { mlItemId: 'MLA90' }], ['B', { mlItemId: 'MLA20' }]]), headers: {}, esperar: sinEspera,
-    http: { get: async () => ({ data: [{ code: 200, body: { id: 'MLA90', attributes: [{ id: 'COLOR', value_name: 'Celeste' }] } }, { code: 200, body: { id: 'MLA20', attributes: [{ id: 'COLOR', value_name: 'Azul' }] } }] }) } });
+    leerItems: async () => [{ id: 'MLA90', attributes: [{ id: 'COLOR', value_name: 'Celeste' }] }, { id: 'MLA20', attributes: [{ id: 'COLOR', value_name: 'Azul' }] }] });
   chk('a igualdad, el del ítem más viejo', ['Azul', 'MLA90'], [empate.get('azul').canonico.value_name, empate.get('azul').aCambiar[0].itemId]);
 
   let intentos = 0;

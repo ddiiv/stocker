@@ -476,7 +476,7 @@ async function unificarColores(businessId, { itemIds } = {}) {
     const colores = await pub.coloresPublicados({
       variantes: lista.map((x) => ({ sku: x.itemId, color: x.color })),
       publicados: new Map(lista.map((x) => [x.itemId, { mlItemId: x.itemId }])),
-      headers, http: ml.httpML,
+      headers,
     });
     for (const c of colores.values()) {
       Object.assign(porItem, await pub.aplicarColor({ aCambiar: c.aCambiar, canonico: c.canonico, queda: c.canonico.value_name, headers, http: ml.httpML }));

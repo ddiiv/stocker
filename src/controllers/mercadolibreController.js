@@ -286,6 +286,23 @@ const publicarFotos = async (req, res, next) => {
   } catch (e) { return next(e); }
 };
 
+/* Guía de talles de ML en las publicaciones que ya existen. `simular` (por defecto) no crea ni escribe nada. */
+const publicarGuias = async (req, res, next) => {
+  try {
+    const { businessId } = req.auth;
+    const simular = req.body?.simular !== false;
+    const clave = `ml-guias:${businessId}`;
+    if (trabajos.estado(clave).estado === 'corriendo') return res.status(409).json({ message: 'Ya hay una pasada de guías en curso: esperá a que termine.' });
+    return res.status(202).json(trabajos.iniciar(clave, (avisar) => mlPublicar
+      .asignarGuiasPublicadas(businessId, { simular, onProgreso: avisar })
+      .then((r) => ({ ok: true, ...r }))));
+  } catch (e) { return next(e); }
+};
+
+const publicarGuiasEstado = async (req, res, next) => {
+  try { res.json(trabajos.estado(`ml-guias:${req.auth.businessId}`)); } catch (e) { next(e); }
+};
+
 const publicarFotosEstado = async (req, res, next) => {
   try { res.json(trabajos.estado(`ml-fotos:${req.auth.businessId}`)); } catch (e) { next(e); }
 };
@@ -506,5 +523,5 @@ const notificacion = async (req, res) => {
 };
 
 module.exports = { status, authUrl, callback, disconnect, preview, sync, importarPedidos, getLocales, setLocales, listLinks, upsertLink, deleteLink, notificacion, cobertura, republicar, reactivar, importarEstado,
-  publicarParametros, publicarGuardarParametros, publicarVistaPrevia, publicarMedidas, publicarValidar, publicarDescuento, publicarUnificarColores, publicarTanda, publicarEstado, publicarFotos, publicarFotosEstado,
+  publicarParametros, publicarGuardarParametros, publicarVistaPrevia, publicarMedidas, publicarValidar, publicarDescuento, publicarUnificarColores, publicarTanda, publicarEstado, publicarFotos, publicarFotosEstado, publicarGuias, publicarGuiasEstado,
   adminVincular, adminDesvincular, adminListar, adminDescripcion, adminGuardarDescripcion, adminNombre, adminEstado, adminColores, adminCalcular, adminPreciosVista, adminPreciosAplicar, adminPreciosEstado };

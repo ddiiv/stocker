@@ -30,6 +30,13 @@ const normalizarTalle = (t) => {
   return ALIAS_TALLE[n] || n;
 };
 
+/*
+ * Cómo se escribe el talle en la fila de la guía de ML. El SIZE de la publicación tiene que ser
+ * idéntico al de su fila, y las publicaciones (y Stocker) dicen "2XL": la fila también, así
+ * ninguna publicación activa tiene que cambiar de talle. isu guarda "XXL"; es el mismo talle.
+ */
+const talleMl = (t) => (normalizarTalle(t) === 'XXL' ? '2XL' : String(t));
+
 // ── Medidas ───────────────────────────────────────────────────────
 
 const sinTildes = (t) => String(t ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
@@ -78,7 +85,8 @@ function analizarEspecificaciones(crudo) {
     if (!nodo || typeof nodo !== 'object') return;
     const marca = enPrenda || nodo.id === 'CLOTHING_MEASURE' || nodo.measure_type === 'CLOTHING_MEASURE';
     if (typeof nodo.id === 'string' && (nodo.value_type || nodo.tags)) {
-      atributos.push({ ...nodo, enPrenda: marca });
+      // La doc de ML marca las medidas de prenda con el tag CLOTHING_MEASURE.
+      atributos.push({ ...nodo, enPrenda: marca || (nodo.tags || []).includes('CLOTHING_MEASURE') });
       return; // sus `values` no son atributos
     }
     for (const [k, v] of Object.entries(nodo)) recorrer(v, marca || k === 'CLOTHING_MEASURE');
@@ -99,15 +107,34 @@ function analizarEspecificaciones(crudo) {
     medidas,
     talle: atributos.some((a) => a.id === 'SIZE') ? { id: 'SIZE' } : null,
     // El FILTRABLE_SIZE es una lista: se manda el id del valor, no el texto.
-    filaRequeridos: otros.filter((a) => /_FILTRABLE_SIZE$/.test(a.id)).map(lista),
-    guiaRequeridos: otros.filter((a) => !/_FILTRABLE_SIZE$/.test(a.id) && a.id !== 'SIZE').map(lista),
+    // En la doc aparece como FILTRABLE_SIZE y como PANTS_TEST_FILTRABLE_SIZES.
+    filaRequeridos: otros.filter((a) => /FILTRABLE_SIZES?$/.test(a.id)).map(lista),
+    // Los de la guía (PARENT_PK: género, marca); los de fila que no son el talle filtrable no se piden acá.
+    guiaRequeridos: otros.filter((a) => !/FILTRABLE_SIZES?$/.test(a.id) && a.id !== 'SIZE' && !['CHILD_PK', 'ITEM'].includes(a.hierarchy)).map(lista),
   };
 }
 
 const dominioSinSitio = (d) => String(d || '').replace(/^MLA-/i, '');
 
-async function leerEspecificaciones(dominio, headers, http) {
-  const { data } = await http.get(`${ML_API}/domains/MLA-${dominio}/technical_specs`, { headers, params: { section: 'grids' } });
+/*
+ * La ficha de la guía depende de lo que va arriba (género y marca): con GET, ML sólo devuelve
+ * esa parte, sin las medidas de las filas. Por eso va por POST con GENDER y BRAND de la
+ * publicación modelo (doc "Consulta ficha técnica de la guía de talles"). Sin ellos, GET.
+ */
+function cuerpoEspecificaciones(atributos = []) {
+  return {
+    attributes: atributos.filter((a) => a.id === 'GENDER' || a.id === 'BRAND').map((a) => (a.value_id
+      ? { id: a.id, value_id: String(a.value_id), value_name: a.value_name, values: [{ id: String(a.value_id), name: a.value_name }] }
+      : { id: a.id, value_name: a.value_name, values: [{ name: a.value_name }] })),
+  };
+}
+
+async function leerEspecificaciones(dominio, headers, http, atributos = []) {
+  const url = `${ML_API}/domains/MLA-${dominio}/technical_specs`;
+  const cuerpo = cuerpoEspecificaciones(atributos);
+  const { data } = cuerpo.attributes.length
+    ? await http.post(url, cuerpo, { headers, params: { section: 'grids' } })
+    : await http.get(url, { headers, params: { section: 'grids' } });
   return { crudo: data, ...analizarEspecificaciones(data) };
 }
 
@@ -149,7 +176,7 @@ function armarGuia({ guiaIsu, dominio, specs, modelo }) {
   const nombresMedida = {};
   for (const f of guiaIsu.filas || []) {
     const talle = normalizarTalle(f.talle);
-    const atributos = [{ id: 'SIZE', values: [{ name: String(f.talle) }] }];
+    const atributos = [{ id: 'SIZE', values: [{ name: talleMl(f.talle) }] }];
     for (const req of specs.filaRequeridos) {
       const v = valorDeLista(req, talle);
       if (v) atributos.push({ id: req.id, values: [{ id: v.id }] });
@@ -169,8 +196,9 @@ function armarGuia({ guiaIsu, dominio, specs, modelo }) {
         }
       }
     });
-    filas.push({ talle: String(f.talle), atributos });
+    filas.push({ talle: talleMl(f.talle), atributos });
   }
+  const filasPorTalle = Object.fromEntries(filas.map((f) => [normalizarTalle(f.talle), { attributes: f.atributos }]));
   const hash = crypto.createHash('sha1').update(JSON.stringify({
     dominio, genero: sinTildes(genero?.value_name), marca: sinTildes(deGuia.find((a) => a.id === 'BRAND')?.value_name),
     talles: filas.map((f) => normalizarTalle(f.talle)), medidas: mapeo.map((m) => m.ml?.id ?? null),
@@ -178,14 +206,16 @@ function armarGuia({ guiaIsu, dominio, specs, modelo }) {
   })).digest('hex');
   const limpio = sinTildes(guiaIsu.nombre).replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase();
   // Tope de ML: 60 caracteres. "ISU " + nombre + " " + 6 del hash.
-  const nombre = `ISU ${limpio.slice(0, 60 - 4 - 1 - 6).trim()} ${hash.slice(0, 6)}`.replace(/\s+/g, ' ');
+  // El prefijo (sin el hash) identifica a la guía de isu: con él se encuentra la guía de ML a la que sumarle talles.
+  const prefijo = `ISU ${limpio.slice(0, 60 - 4 - 1 - 6).trim()} `.replace(/\s+/g, ' ');
+  const nombre = `${prefijo}${hash.slice(0, 6)}`;
   const payload = {
     names: { MLA: nombre }, domain_id: dominio, site_id: 'MLA', measure_type: 'CLOTHING_MEASURE',
     main_attribute: { attributes: [{ site_id: 'MLA', id: 'SIZE' }] },
     attributes: deGuia.map((a) => ({ id: a.id, values: [a.value_id ? { id: String(a.value_id), name: a.value_name } : { name: a.value_name }] })),
     rows: filas.map((f) => ({ attributes: f.atributos })),
   };
-  return { problemas, hash, nombre, esperado, nombresMedida, payload, talles: filas.map((f) => f.talle) };
+  return { problemas, hash, nombre, prefijo, genero: genero?.value_name ?? null, esperado, nombresMedida, payload, filasPorTalle, talles: filas.map((f) => f.talle) };
 }
 
 // ── La guía que tiene ML ──────────────────────────────────────────
@@ -215,7 +245,8 @@ async function leerGuia(gridId, headers, http) {
       if (Number.isFinite(n)) medidas[t][a.id] = n;
     }
   }
-  return { id: String(gridId), nombre: data.names?.MLA || data.name || null, filas, nombres, medidas };
+  const genero = (data.attributes || []).find((a) => a.id === 'GENDER');
+  return { id: String(gridId), nombre: data.names?.MLA || data.name || null, genero: genero?.values?.[0]?.name ?? genero?.value_name ?? null, filas, nombres, medidas };
 }
 
 /*
@@ -247,7 +278,29 @@ async function crearGuia(payload, headers, http) {
   return String(data.id);
 }
 
+/*
+ * Una guía de ML no se edita, pero se le pueden sumar filas. Sirve cuando en isu se
+ * agregan talles que faltaba medir: la guía de ML crece y las publicaciones que ya la
+ * usan no se tocan. Devuelve { id, filas, nombres, faltan } si `nativa` es la misma
+ * guía con menos talles (mismo género y los talles en común con los mismos cm), o null.
+ */
+function puedeAmpliar({ esperado, nombresMedida, idsMedida, genero }, nativa) {
+  if (genero && nativa.genero && sinTildes(genero) !== sinTildes(nativa.genero)) return null;
+  const comunes = Object.keys(nativa.medidas);
+  if (!comunes.length || comunes.some((t) => !(t in esperado))) return null;
+  const enComun = Object.fromEntries(comunes.map((t) => [t, esperado[t]]));
+  if (compararGuias({ esperado: enComun, nombresMedida, idsMedida }, nativa).length) return null;
+  const faltan = Object.keys(esperado).filter((t) => !(t in nativa.medidas));
+  return faltan.length ? { id: nativa.id, filas: nativa.filas, nombres: nativa.nombres, faltan } : null;
+}
+
+/** POST /catalog/charts/{id}/rows: suma una fila (un talle) a una guía que ya existe. */
+async function agregarFila(chartId, fila, headers, http) {
+  await http.post(`${ML_API}/catalog/charts/${chartId}/rows`, fila, { headers });
+}
+
 module.exports = {
-  normalizarTalle, normalizarMedida, medidaDeMl, analizarEspecificaciones, leerEspecificaciones, dominioSinSitio,
+  puedeAmpliar, agregarFila,
+  normalizarTalle, normalizarMedida, medidaDeMl, analizarEspecificaciones, leerEspecificaciones, cuerpoEspecificaciones, dominioSinSitio,
   armarGuia, leerGuia, compararGuias, crearGuia,
 };

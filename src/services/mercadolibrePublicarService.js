@@ -438,7 +438,7 @@ function armarVista({ productos, datos, parametros: params, modelo: elegido, pro
       if (v.esPack) problemas.push(problema('ES_PACK', 'Es un pack: se publica a mano.'));
       if (!precio) problemas.push(problema('SIN_COSTO', 'No tiene costo cargado en Stocker (ni la variante ni el producto).'));
       if (!urls.length) problemas.push(problema('SIN_FOTOS', 'La tienda no tiene fotos de este color ni generales para este SKU.'));
-      if (!guia.problemas.length && talleGuia == null) problemas.push(problema('TALLE_FUERA_DE_GUIA', `El talle "${v.talle ?? ''}" no está en la guía de talles de isu del producto.`));
+      if (!guia.problemas.length && talleGuia == null) problemas.push(problema('TALLE_FUERA_DE_GUIA', `El talle "${v.talle ?? ''}" no está en la guía de talles de isu del producto: se publica cuando se agregue a la guía (las demás variantes salen igual).`));
       // El precio sobre el umbral cuenta 3 cuotas a 8,5 %: sólo valen si el modelo es Premium con el tag. Si no, ML cobraría otra cosa.
       if (precio?.llevaCuotas && !(modelo.tipo === 'gold_pro' && modelo.tresCuotas)) {
         problemas.push(problema('MODELO_SIN_3_CUOTAS', 'Este precio cuenta 3 cuotas sin interés, pero la publicación modelo no es Premium con el tag de 3 cuotas: elegí un modelo que lo sea.'));
@@ -455,6 +455,7 @@ function armarVista({ productos, datos, parametros: params, modelo: elegido, pro
       avisos.push('Bajo el umbral de envío gratis se publica como Clásica (sin cuotas), porque el precio no las cubre.');
     }
     if (guia.accion === 'crear') avisos.push(`La guía de talles "${guia.nombre}" se crea en Mercado Libre al publicar.`);
+    if (guia.accion === 'ampliar') avisos.push(`A la guía de talles de Mercado Libre ${guia.chartId} se le suman los talles ${guia.nuevos.join(', ')} al publicar: las publicaciones que ya la usan no cambian.`);
     if (guia.accion === 'reusar') avisos.push(`Usa la guía de talles ya creada en Mercado Libre (${guia.chartId}, "${guia.nombre}"): coincide con la de isu.`);
     return {
       skuAgrupador: pedido.skuAgrupador,
@@ -543,7 +544,8 @@ const claveColor = (c) => String(c ?? '').normalize('NFD').replace(/[\u0300-\u03
 const mismoColor = (a, b) => (a.value_id && b.value_id ? a.value_id === b.value_id : claveColor(a.value_name) === claveColor(b.value_name));
 const numeroDeItem = (id) => Number(String(id).replace(/\D/g, '')) || 0;
 
-async function coloresPublicados({ variantes, publicados, headers, http = ml.httpML, esperar = dormir }) {
+// Se leen con ml.traerItems (/items/bulk): el multiget /items?ids= ML lo dio de baja y contesta 403.
+async function coloresPublicados({ variantes, publicados, headers, esperar = dormir, leerItems = (ids) => ml.traerItems(ids, headers) }) {
   const colorDeItem = new Map();
   for (const v of variantes) {
     const p = publicados.get(v.sku);
@@ -553,18 +555,17 @@ async function coloresPublicados({ variantes, publicados, headers, http = ml.htt
   const ids = [...colorDeItem.keys()];
   const porColor = new Map();
   for (let i = 0; i < ids.length; i += 20) {
-    const { data } = await con429(() => http.get(`${ML_API}/items`, { headers, params: { ids: ids.slice(i, i + 20).join(','), attributes: 'id,attributes' } }), { esperar });
-    for (const r of data || []) {
-      if (r.code !== 200 || !r.body) continue;
-      const a = (r.body.attributes || []).find((x) => x.id === 'COLOR');
+    const items = await con429(() => leerItems(ids.slice(i, i + 20)), { esperar });
+    for (const body of items || []) {
+      const a = (body.attributes || []).find((x) => x.id === 'COLOR');
       if (!a || (a.value_name == null && !a.value_id)) continue;
-      const color = colorDeItem.get(String(r.body.id));
+      const color = colorDeItem.get(String(body.id));
       const attr = a.value_id && a.value_id !== '-1'
         ? { id: 'COLOR', value_id: String(a.value_id), value_name: String(a.value_name ?? '') }
         : { id: 'COLOR', value_name: String(a.value_name) };
       const k = claveColor(color);
       if (!porColor.has(k)) porColor.set(k, { color, items: [] });
-      porColor.get(k).items.push({ itemId: String(r.body.id), attr });
+      porColor.get(k).items.push({ itemId: String(body.id), attr });
     }
   }
   const salida = new Map();
@@ -645,7 +646,7 @@ async function ponerDescuento({ itemId, precio, pct, headers, http = ml.httpML, 
  * activas. Si ML lo rechaza (reputación, una oferta de ML encima) se reintenta
  * al día siguiente, no en cada vuelta.
  */
-async function renovarDescuentos(cuenta, { http = ml.httpML, esperar = dormir, ahora = new Date() } = {}) {
+async function renovarDescuentos(cuenta, { http = ml.httpML, esperar = dormir, ahora = new Date(), leerItems = null } = {}) {
   const links = await MercadoLibreLink.findAll({ where: {
     businessId: cuenta.businessId, descuentoPct: { [Op.gte]: DESCUENTO_MIN_PCT },
     [Op.or]: [{ descuentoHasta: null }, { descuentoHasta: { [Op.lt]: ahora } }],
@@ -653,10 +654,12 @@ async function renovarDescuentos(cuenta, { http = ml.httpML, esperar = dormir, a
   const r = { renovados: 0, fallaron: 0 };
   if (!links.length) return r;
   const headers = { Authorization: `Bearer ${await ml.tokenValido(cuenta)}` };
+  // Con ml.traerItems (/items/bulk): el multiget /items?ids= ML lo dio de baja y contesta 403.
+  const leer = leerItems || ((ids) => ml.traerItems(ids, headers));
   for (let i = 0; i < links.length; i += 20) {
     const tanda = links.slice(i, i + 20);
-    const { data } = await con429(() => http.get(`${ML_API}/items`, { headers, params: { ids: tanda.map((l) => l.mlItemId).join(','), attributes: 'id,price,original_price,status' } }), { esperar });
-    const items = new Map((data || []).filter((x) => x.code === 200).map((x) => [String(x.body.id), x.body]));
+    const leidos = await con429(() => leer(tanda.map((l) => String(l.mlItemId))), { esperar });
+    const items = new Map((leidos || []).map((x) => [String(x.id), x]));
     for (const link of tanda) {
       const item = items.get(link.mlItemId);
       if (!item || item.status !== 'active') continue; // pausada: se mira de nuevo en la próxima vuelta
@@ -792,7 +795,7 @@ async function resolverGuias({ businessId, productos, datos, guiasIsu, modeloDe,
     if (!modelo.dominio) return problemaGuia(base, 'SIN_DOMINIO_ML', 'La publicación modelo no trae dominio (domain_id): no se sabe qué medidas acepta la guía de ML.');
     let specs;
     try {
-      specs = await conCache(`specs:${modelo.dominio}`, TTL_SPECS_MS, () => guiasMl.leerEspecificaciones(modelo.dominio, headers, http));
+      specs = await conCache(claveSpecs(modelo.dominio, modelo.atributos), TTL_SPECS_MS, () => guiasMl.leerEspecificaciones(modelo.dominio, headers, http, modelo.atributos));
     } catch (e) {
       return problemaGuia(base, 'ESPECIFICACIONES_ML', `No se pudo leer qué medidas acepta Mercado Libre para ${modelo.dominio} (${textoDeError(e)}).`);
     }
@@ -830,6 +833,18 @@ async function resolverUna({ businessId, arm, dominio, specs, headers, http, cre
   };
   const hecha = await MercadoLibreGuia.findOne({ where: { businessId, hash: arm.hash } });
   if (hecha) return leerYComparar(hecha.chartId, 'reusar');
+  // La misma guía de isu con talles nuevos: a la de ML se le suman las filas, en vez de crear otra.
+  const ampliable = await guiaParaAmpliar({ businessId, arm, dominio, idsMedida, headers, http });
+  if (ampliable) {
+    if (!crear) return { ...guia, accion: 'ampliar', chartId: ampliable.id, filas: ampliable.filas, nombres: { ...guia.nombres, ...ampliable.nombres }, nuevos: ampliable.faltan };
+    try {
+      for (const t of ampliable.faltan) await guiasMl.agregarFila(ampliable.id, arm.filasPorTalle[t], headers, http);
+    } catch (e) {
+      return problemaGuia(guia, 'GUIA_ML_NO_AMPLIADA', `Mercado Libre no aceptó sumar los talles ${ampliable.faltan.join(', ')} a la guía ${ampliable.id} (${textoDeError(e)}).`);
+    }
+    await MercadoLibreGuia.create({ businessId, hash: arm.hash, dominio, chartId: ampliable.id, nombre: arm.nombre });
+    return leerYComparar(ampliable.id, 'ampliada');
+  }
   if (!crear) return { ...guia, accion: 'crear' };
   let chartId;
   try {
@@ -840,6 +855,20 @@ async function resolverUna({ businessId, arm, dominio, specs, headers, http, cre
   // Sin este registro, la próxima tanda crearía otra igual (las guías de ML no se borran).
   await MercadoLibreGuia.create({ businessId, hash: arm.hash, dominio, chartId, nombre: arm.nombre });
   return leerYComparar(chartId, 'creada');
+}
+
+const claveSpecs = (dominio, atributos = []) => `specs:${dominio}:${JSON.stringify(guiasMl.cuerpoEspecificaciones(atributos))}`;
+
+/** La guía de ML de esta misma guía de isu (por el prefijo del nombre) a la que le faltan talles, o null. */
+async function guiaParaAmpliar({ businessId, arm, dominio, idsMedida, headers, http }) {
+  const previas = await MercadoLibreGuia.findAll({ where: { businessId, dominio, nombre: { [Op.like]: `${arm.prefijo.replace(/[%_\\]/g, '\\$&')}%` } }, order: [['id', 'DESC']], limit: 5 });
+  for (const chartId of [...new Set(previas.map((g) => g.chartId))]) {
+    let nativa;
+    try { nativa = await leerGuia(chartId, headers, http); } catch { continue; }
+    const r = guiasMl.puedeAmpliar({ esperado: arm.esperado, nombresMedida: arm.nombresMedida, idsMedida, genero: arm.genero }, nativa);
+    if (r) return r;
+  }
+  return null;
 }
 
 // ── Las tres entradas con base de datos ───────────────────────────
@@ -936,7 +965,7 @@ async function prepararVista(businessId, pedido, { fresco = false, http, crearGu
   let vista = armar(guias);
   if (crearGuias) {
     // Recién acá se crea en ML, y sólo la de los productos que van a publicar algo: las guías no se borran.
-    const aCrear = new Set(vista.filter((p) => p.publicables && guias.get(p.skuAgrupador)?.accion === 'crear').map((p) => p.skuAgrupador));
+    const aCrear = new Set(vista.filter((p) => p.publicables && ['crear', 'ampliar'].includes(guias.get(p.skuAgrupador)?.accion)).map((p) => p.skuAgrupador));
     if (aCrear.size) { guias = await resolver(aCrear); vista = armar(guias); }
   }
   // Producto con publicación: cada variante nueva va con el color tal como ya figura en ML, y se avisa si hay colores repetidos.
@@ -944,7 +973,7 @@ async function prepararVista(businessId, pedido, { fresco = false, http, crearGu
     const m = propios.get(prod.skuAgrupador);
     if (!m || m.error) continue;
     try {
-      const colores = await coloresPublicados({ variantes: prod.variantes, publicados, headers, http });
+      const colores = await coloresPublicados({ variantes: prod.variantes, publicados, headers });
       for (const v of prod.variantes) { const c = colores.get(claveColor(v.color)); if (c) v.colorMl = c.canonico; }
       prod.coloresDispersos = [...colores.values()].filter((c) => c.aCambiar.length)
         .map((c) => ({ color: c.color, queda: c.canonico.value_name, valores: c.valores, aCambiar: c.aCambiar }));
@@ -1008,15 +1037,17 @@ async function medidasDeDominios(businessId, { modelos = [], dominios = [], crud
   const headers = { Authorization: `Bearer ${await ml.tokenValido(cuenta)}` };
   const salida = [];
   const errores = [];
+  // Cada dominio con el género y la marca de su modelo: sin ellos ML no devuelve las medidas de las filas.
+  const pedidos = new Map(doms.map((d) => [d, []]));
   for (const id of ids) {
     try {
       const m = await conCache(`modelo:${businessId}:${id}`, TTL_MODELO_MS, () => leerModelo(id, { headers, mlUserId: cuenta.mlUserId }));
-      if (m.dominio) doms.push(m.dominio); else errores.push({ modelo: id, error: 'La publicación no trae domain_id.' });
+      if (m.dominio) pedidos.set(m.dominio, m.atributos); else errores.push({ modelo: id, error: 'La publicación no trae domain_id.' });
     } catch (e) { errores.push({ modelo: id, error: e.message }); }
   }
-  for (const dominio of [...new Set(doms)]) {
+  for (const [dominio, atributos] of pedidos) {
     try {
-      const sp = await conCache(`specs:${dominio}`, TTL_SPECS_MS, () => guiasMl.leerEspecificaciones(dominio, headers, http));
+      const sp = await conCache(claveSpecs(dominio, atributos), TTL_SPECS_MS, () => guiasMl.leerEspecificaciones(dominio, headers, http, atributos));
       const fila = (a) => ({ id: a.id, nombre: a.nombre, valores: a.values.length });
       salida.push({
         dominio,
@@ -1217,13 +1248,110 @@ async function sincronizarFotos(businessId, { simular = true, onProgreso, http, 
   return { simular, publicaciones: planes.size, alDia: n('al día'), cambiarian: n('cambiaría'), actualizadas: n('actualizada'), conError: n('error'), omitidas, porItem };
 }
 
+
+// ── Guía de talles de las publicaciones que ya existen ────────────
+/*
+ * A cada publicación de la cuenta le asigna la guía de ML hecha desde la guía de isu de su
+ * producto (SIZE_GRID_ID) y la fila de su talle (SIZE_GRID_ROW_ID). La guía se crea, se
+ * reusa o se amplía como al publicar. `simular` (por defecto) no crea ni escribe nada.
+ *
+ * No se tocan: las del formato viejo (con variaciones), las de un SKU que no está en
+ * Stocker, y los talles que la guía de isu todavía no tiene (falta medirlos: cuando se
+ * agreguen, la guía de ML se amplía y la próxima pasada los asigna).
+ */
+const valorAtributo = (it, id) => { const a = (it?.attributes || []).find((x) => x.id === id); return a ? String(a.value_name ?? a.values?.[0]?.name ?? '') : null; };
+
+/** Qué le falta a una publicación (`it`, de ML) para tener la guía resuelta `g`. Sin I/O. */
+function guiaDeItem(it, g) {
+  if (!it) return { estado: 'error', error: 'No se pudo leer la publicación en Mercado Libre.' };
+  if (g.problemas.length) return { estado: 'error', error: g.problemas.map((p) => p.mensaje).join(' ') };
+  const talle = valorAtributo(it, 'SIZE');
+  const t = normalizarTalle(talle);
+  if (!(t in g.nombres)) return { estado: 'sin fila', error: `El talle ${talle ?? '(sin talle)'} no está en la guía de isu: falta medirlo.` };
+  const fila = g.filas[t];
+  const nombre = g.nombres[t];
+  if (!fila) return { estado: 'cambiaría', detalle: g.accion === 'ampliar' ? 'se suma el talle a la guía de ML' : 'se crea la guía en ML', cambios: [] };
+  const cambios = [];
+  if (valorAtributo(it, 'SIZE_GRID_ID') !== String(g.chartId)) cambios.push({ id: 'SIZE_GRID_ID', value_name: String(g.chartId) });
+  if (valorAtributo(it, 'SIZE_GRID_ROW_ID') !== String(fila)) cambios.push({ id: 'SIZE_GRID_ROW_ID', value_name: String(fila) });
+  if (talle !== nombre) cambios.push({ id: 'SIZE', value_name: nombre }); // tiene que ser idéntico al de la fila
+  if (!cambios.length) return { estado: 'al día' };
+  return { estado: 'cambiaría', cambios, detalle: cambios.map((c) => (c.id === 'SIZE' ? `talle ${talle} → ${nombre}` : c.id)).join(', ') };
+}
+
+async function asignarGuiasPublicadas(businessId, { simular = true, onProgreso = () => {}, http = ml.httpML, esperar = dormir } = {}) {
+  const cuenta = await cuentaDe(businessId);
+  const params = parametrosDe(cuenta);
+  const headers = { Authorization: `Bearer ${await ml.tokenValido(cuenta)}` };
+  const fotosUrl = params.fotosUrl || `${params.tiendaUrl}/fotos`;
+  cache.delete(`fotos:${params.tiendaUrl}:${fotosUrl}`); // las guías de recién
+  const indice = await indiceDeFotos(params.tiendaUrl, fotosUrl, { http: axios });
+  if (indice.fallidos) throw Object.assign(new Error(`No se pudieron leer ${indice.fallidos} productos de la tienda: probá de nuevo en un rato.`), { status: 502 });
+  const { porSku } = await ml.destinosDeLaCuenta(cuenta, businessId);
+  const variantes = await ProductVariant.findAll({
+    where: { sku: [...porSku.keys()] },
+    include: [{ model: Product, as: 'producto', required: true, where: { businessId } }],
+  });
+  const agrupadorDe = new Map(variantes.map((v) => [v.sku, v.producto.skuAgrupador]));
+  const omitidas = [];
+  const porProducto = new Map(); // skuAgrupador → [{ sku, itemId }]
+  const vistos = new Set();
+  for (const [sku, p] of porSku) {
+    const itemId = String(p.mlItemId);
+    if (p.mlVariationId) { omitidas.push({ sku, itemId, motivo: 'Publicación del formato viejo (con variaciones): la guía se asigna a mano.' }); continue; }
+    if (vistos.has(itemId)) continue;
+    vistos.add(itemId);
+    const ag = agrupadorDe.get(sku);
+    if (!ag) { omitidas.push({ sku, itemId, motivo: 'El SKU no está en Stocker.' }); continue; }
+    if (!porProducto.has(ag)) porProducto.set(ag, []);
+    porProducto.get(ag).push({ sku, itemId });
+  }
+  const leidos = new Map((await ml.traerItems([...vistos], headers)).map((it) => [String(it.id), it]));
+  const valor = valorAtributo;
+  const porItem = {};
+  const guias = {};
+  const total = [...porProducto.values()].reduce((n, l) => n + l.length, 0);
+  let hechos = 0;
+  onProgreso({ total, hechos });
+  for (const [ag, lista] of porProducto) {
+    let g;
+    try {
+      // La primera publicación del producto hace de modelo: de ahí salen el dominio, el género y la marca de la guía.
+      const modelo = await leerModelo(lista[0].itemId, { headers, mlUserId: cuenta.mlUserId, http });
+      const datos = new Map([[ag, { variantes: lista.map((x) => ({ sku: x.sku })) }]]);
+      g = (await resolverGuias({ businessId, productos: [{ skuAgrupador: ag }], datos, guiasIsu: indice.guiasPorSku, modeloDe: () => modelo, headers, http, crearDe: simular ? new Set() : new Set([ag]) })).get(ag);
+    } catch (e) {
+      g = { problemas: [{ codigo: 'ERROR', mensaje: textoDeError(e) }] };
+    }
+    guias[ag] = { accion: g.accion || null, chartId: g.chartId || null, nombre: g.nombre || null, problemas: g.problemas.map((p) => p.mensaje) };
+    for (const { sku, itemId } of lista) {
+      hechos += 1;
+      onProgreso({ total, hechos });
+      const it = leidos.get(itemId);
+      const plan = guiaDeItem(it, g);
+      const base = { sku, producto: ag, talle: valor(it, 'SIZE') };
+      const { cambios, detalle } = plan;
+      if (plan.estado !== 'cambiaría' || !cambios.length || simular) { porItem[itemId] = { ...base, ...plan, cambios: undefined }; continue; }
+      try {
+        await con429(() => http.put(`${ML_API}/items/${itemId}`, { attributes: cambios }, { headers }), { esperar });
+        porItem[itemId] = { ...base, estado: 'actualizada', detalle };
+      } catch (e) {
+        porItem[itemId] = { ...base, estado: 'error', detalle, error: textoDeError(e) };
+      }
+    }
+  }
+  cache.delete(`publicados:${businessId}`);
+  const n = (e) => Object.values(porItem).filter((r) => r.estado === e).length;
+  return { simular, publicaciones: total, alDia: n('al día'), cambiarian: n('cambiaría'), actualizadas: n('actualizada'), sinFila: n('sin fila'), conError: n('error'), omitidas, guias, porItem };
+}
+
 module.exports = {
   PARAMETROS_POR_DEFECTO,
   parametros, guardarParametros, validarParametros,
   precioMl, fotosPorColor, recortarFotos, indiceDeFotos, leerModelo, armarVista, armarItem,
   publicarItems, validarItems, con429, ponerDescuento, renovarDescuentos,
   vistaPrevia, validar, publicar, validarPedido, medidasDeDominios, resolverGuias, leerGuia, descontarPublicadas, unificarColores, coloresPublicados,
-  planDeFotos, aplicarFotos, sincronizarFotos,
+  planDeFotos, aplicarFotos, sincronizarFotos, asignarGuiasPublicadas, guiaDeItem,
   // Para la administración de publicaciones (mercadolibreAdminService).
   textoDeError, aplicarColor, claveColor, tiene3Cuotas, precioConDescuento, DESCUENTO_MIN_PCT, TOPE_FAMILY_NAME,
   conCache, olvidar: (clave) => cache.delete(clave),

@@ -33,7 +33,7 @@ const specsFalsas = {
     ] }] },
     { id: 'OTROS', attributes: [
       attr('SIZE', 'Talle', { value_type: 'string' }),
-      attr('T_SHIRTS_FILTRABLE_SIZE', 'Talle filtrable', { value_type: 'list', values: [{ id: '1', name: 'S' }, { id: '2', name: 'XXL' }, { id: '3', name: '3XL' }] }),
+      attr('T_SHIRTS_FILTRABLE_SIZE', 'Talle filtrable', { value_type: 'list', values: [{ id: '1', name: 'S' }, { id: '2', name: 'XXL' }, { id: '3', name: '3XL' }, { id: '4', name: 'M' }] }),
       attr('GENDER', 'Género', { value_type: 'list' }),
       attr('BRAND', 'Marca', { value_type: 'string' }),
     ] },
@@ -52,7 +52,13 @@ function mlFalso() {
       throw Object.assign(new Error('404'), { response: { status: 404, data: { message: 'not found' } } });
     },
     post: async (url, cuerpo) => {
+      if (url.endsWith('/technical_specs')) { log.specs = cuerpo; return { data: specsFalsas }; }
       log.posts.push(cuerpo);
+      if (url.endsWith('/rows')) {
+        const c = charts.get(url.split('/catalog/charts/')[1].replace('/rows', ''));
+        c.rows.push({ id: `${c.id}:${c.rows.length + 1}`, attributes: cuerpo.attributes });
+        return { data: {} };
+      }
       const id = `C${charts.size + 1}`;
       charts.set(id, { id, names: cuerpo.names, rows: cuerpo.rows.map((r, i) => ({ id: `${id}:${i + 1}`, attributes: r.attributes })) });
       return { data: { id } };
@@ -64,7 +70,11 @@ function mlFalso() {
 // La tabla de guías, en memoria.
 const tabla = [];
 MercadoLibreGuia.findOne = async ({ where }) => tabla.find((f) => f.businessId === where.businessId && f.hash === where.hash) || null;
-MercadoLibreGuia.create = async (f) => { tabla.push(f); return f; };
+MercadoLibreGuia.create = async (f) => { tabla.push({ ...f, id: tabla.length + 1 }); return f; };
+MercadoLibreGuia.findAll = async ({ where }) => {
+  const like = Object.getOwnPropertySymbols(where.nombre).map((k) => where.nombre[k])[0].replace(/%$/, '').replace(/\\(.)/g, '$1');
+  return tabla.filter((f) => f.businessId === where.businessId && f.dominio === where.dominio && f.nombre.startsWith(like)).sort((a, b) => b.id - a.id);
+};
 
 const guiaIsu = {
   nombre: 'Remera Clásica (Hombre)', tipo: 'adulto',
@@ -99,8 +109,8 @@ const modelo = {
   const v = (t, id) => fila(t).find((a) => a.id === id)?.values[0];
   chk('valor simple [a, a]: sólo _FROM, con name y struct', [{ name: '50 cm', struct: { number: 50, unit: 'cm' } }, undefined], [v('S', 'GARMENT_CHEST_WIDTH_FROM'), v('S', 'GARMENT_CHEST_WIDTH_TO')]);
   chk('rango [a, b]: _FROM = a y _TO = b (con decimales)', [{ name: '58.5 cm', struct: { number: 58.5, unit: 'cm' } }, { name: '60 cm', struct: { number: 60, unit: 'cm' } }], [v('3XL', 'GARMENT_CHEST_WIDTH_FROM'), v('3XL', 'GARMENT_CHEST_WIDTH_TO')]);
-  chk('null: no se manda ese atributo en esa fila', [false, false], [fila('XXL').some((a) => a.id === 'GARMENT_LENGTH_FROM'), fila('3XL').some((a) => a.id.startsWith('GARMENT_SHOULDER'))]);
-  chk('el SIZE es el talle de isu y el FILTRABLE_SIZE va por id', [{ name: 'XXL' }, { id: '2' }], [v('XXL', 'SIZE'), v('XXL', 'T_SHIRTS_FILTRABLE_SIZE')]);
+  chk('null: no se manda ese atributo en esa fila', [false, false], [fila('2XL').some((a) => a.id === 'GARMENT_LENGTH_FROM'), fila('3XL').some((a) => a.id.startsWith('GARMENT_SHOULDER'))]);
+  chk('el SIZE se escribe como en las publicaciones (2XL) y el FILTRABLE_SIZE va por id (XXL)', [{ name: '2XL' }, { id: '2' }], [v('2XL', 'SIZE'), v('2XL', 'T_SHIRTS_FILTRABLE_SIZE')]);
   chk('cuerpo: dominio, sitio, tipo, género', ['T_SHIRTS', 'MLA', 'CLOTHING_MEASURE', [{ id: 'GENDER', values: [{ id: '339665', name: 'Hombre' }] }, { id: 'BRAND', values: [{ name: 'Isuwaya' }] }]], [arm.payload.domain_id, arm.payload.site_id, arm.payload.measure_type, arm.payload.attributes]);
   chk('nombre: ISU + nombre limpio + 6 del hash, ≤ 60 y sólo letras, números y espacios', [true, true], [/^ISU REMERA CLASICA HOMBRE [0-9a-f]{6}$/.test(arm.nombre), arm.nombre.length <= 60]);
   const largo = g.armarGuia({ guiaIsu: { ...guiaIsu, nombre: 'X'.repeat(100) }, dominio: 'T_SHIRTS', specs: sp, modelo }).nombre;
@@ -126,7 +136,8 @@ const modelo = {
 
   const previa = await resolver(new Set());
   chk('vista previa: dice que crearía y no manda ningún POST', ['crear', 0, 0], [previa.get('REM').accion, log.posts.length, tabla.length]);
-  chk('la vista previa ya conoce los talles de la guía', 'XXL', previa.get('REM').nombres.XXL);
+  chk('la vista previa ya conoce los talles de la guía', '2XL', previa.get('REM').nombres.XXL);
+  chk('la ficha de la guía se pide por POST con el género y la marca del modelo (con GET ML no da las medidas)', [['GENDER', 'BRAND'], '339665'], [log.specs.attributes.map((x) => x.id), log.specs.attributes[0].values[0].id]);
 
   const real = await resolver(new Set(['REM', 'OTRA']));
   chk('al publicar se crea UNA guía para los dos productos que la comparten', [1, 1, 'creada', 'creada'], [log.posts.length, tabla.length, real.get('REM').accion, real.get('OTRA').accion]);
@@ -142,18 +153,31 @@ const modelo = {
   const nueva = await resolver(new Set(['REM']), { guiasIsu: new Map([['REM-N-S', guiaNueva]]), productos: [{ skuAgrupador: 'REM' }] });
   chk('otro hash (un valor cambió): crea otra guía', ['creada', 'C2', 2, 2], [nueva.get('REM').accion, nueva.get('REM').chartId, log.posts.length, tabla.length]);
 
+  tit('Talles que se agregan después: la guía de ML crece, no se duplica');
+  const conM = { ...guiaIsu, filas: [guiaIsu.filas[0], { talle: 'M', valores: [[52, 52], [70, 70], [43, 43]] }, ...guiaIsu.filas.slice(1)] };
+  const soloRem = { guiasIsu: new Map([['REM-N-S', conM]]), productos: [{ skuAgrupador: 'REM' }] };
+  const postsAntes = log.posts.length;
+  const vistaM = await resolver(new Set(), soloRem);
+  chk('vista previa: ampliaría la guía C1 con el M, sin escribir', ['ampliar', 'C1', ['M'], postsAntes], [vistaM.get('REM').accion, vistaM.get('REM').chartId, vistaM.get('REM').nuevos, log.posts.length]);
+  const ampliada = await resolver(new Set(['REM']), soloRem);
+  chk('al publicar suma la fila del M a C1 (no crea C3) y la fila vieja sigue igual', ['ampliada', 'C1', 'C1:4', 'C1:1', postsAntes + 1], [ampliada.get('REM').accion, ampliada.get('REM').chartId, ampliada.get('REM').filas.M, ampliada.get('REM').filas.S, log.posts.length]);
+  const otraVez = await resolver(new Set(['REM']), soloRem);
+  chk('la próxima vez la reusa tal cual', ['reusar', 'C1'], [otraVez.get('REM').accion, otraVez.get('REM').chartId]);
+  const nativa = { id: 'X', genero: 'Mujer', medidas: { S: {} }, filas: {}, nombres: {} };
+  chk('con otro género no se amplía', null, g.puedeAmpliar({ esperado: { S: {}, M: {} }, nombresMedida: {}, idsMedida: new Set(), genero: 'Hombre' }, nativa));
+
   tit('SIN_GUIA_ISU y problemas de la guía');
   const sinGuia = await resolver(new Set(['REM']), { guiasIsu: new Map([['REM-N-S', null]]) });
-  chk('producto sin guía en isu', ['SIN_GUIA_ISU', 2], [sinGuia.get('REM').problemas[0].codigo, log.posts.length]);
+  chk('producto sin guía en isu', ['SIN_GUIA_ISU', 3], [sinGuia.get('REM').problemas[0].codigo, log.posts.length]);
   const sinEquiv = await resolver(new Set(['REM']), { guiasIsu: new Map([['REM-N-S', { ...guiaIsu, medidas: [{ nombre: 'Contorno de pecho' }, { nombre: 'Largo total' }, { nombre: 'Ancho hombro' }] }]]) });
-  chk('medida sin equivalente: no crea nada', ['MEDIDA_SIN_EQUIVALENTE_ML', 2], [sinEquiv.get('REM').problemas[0].codigo, log.posts.length]);
+  chk('medida sin equivalente: no crea nada', ['MEDIDA_SIN_EQUIVALENTE_ML', 3], [sinEquiv.get('REM').problemas[0].codigo, log.posts.length]);
 
   tit('Control de igualdad contra la guía que tiene ML');
   charts.get('C1').rows[0].attributes.find((a) => a.id === 'GARMENT_CHEST_WIDTH_FROM').values[0] = { name: '52 cm', struct: { number: 52, unit: 'cm' } };
   const distinta = await resolver(new Set());
   const dp = distinta.get('REM').problemas[0];
   chk('GUIA_ML_DISTINTA dice talle y medida', ['GUIA_ML_DISTINTA', true, true, true], [dp.codigo, /Talle S/.test(dp.mensaje), /Ancho Pecho/.test(dp.mensaje), /isu 50 y Mercado Libre 52/.test(dp.mensaje)]);
-  charts.get('C1').rows.pop();
+  { const c = charts.get('C1'); c.rows = c.rows.filter((r) => r.attributes.find((x) => x.id === 'SIZE').values[0].name !== '3XL'); }
   const sinFila = await resolver(new Set());
   chk('un talle de menos en ML también se avisa', true, /Talle 3XL/.test(sinFila.get('REM').problemas[0].mensaje));
   const errorLeer = await resolver(new Set(), { http: { get: async (u) => { if (u.includes('/technical_specs')) return { data: specsFalsas }; throw Object.assign(new Error('x'), { response: { status: 500, data: { message: 'caído' } } }); } } });
@@ -162,16 +186,25 @@ const modelo = {
   tit('Vista y cuerpo del ítem');
   charts.get('C1').rows[0].attributes.find((a) => a.id === 'GARMENT_CHEST_WIDTH_FROM').values[0] = { name: '50 cm', struct: { number: 50, unit: 'cm' } };
   charts.get('C1').rows.push({ id: 'C1:3', attributes: [{ id: 'SIZE', values: [{ name: '3XL' }] }, { id: 'GARMENT_CHEST_WIDTH_FROM', values: [{ name: '58.5 cm', struct: { number: 58.5, unit: 'cm' } } ] }, { id: 'GARMENT_CHEST_WIDTH_TO', values: [{ name: '60 cm', struct: { number: 60, unit: 'cm' } }] }, { id: 'GARMENT_LENGTH_FROM', values: [{ name: '75 cm', struct: { number: 75, unit: 'cm' } }] }] });
+  { const c = charts.get('C1'); c.rows = c.rows.filter((r) => r.attributes.find((x) => x.id === 'SIZE').values[0].name !== 'M'); } // la fila que sumó la prueba de ampliar
   const buena = await resolver(new Set());
   chk('vuelve a coincidir', 'reusar', buena.get('REM').accion);
   const fotos = new Map(['REM-N-S', 'REM-N-2XL', 'REM-N-XS', 'OTRA-N-S'].map((k) => [k, { urls: ['https://f/1.jpg'], autos: 0 }]));
   const vista = s.armarVista({ productos, datos, parametros: s.PARAMETROS_POR_DEFECTO, modelo, fotos, publicados: new Map(), guias: buena });
   const por = Object.fromEntries(vista[0].variantes.map((x) => [x.sku, x]));
-  chk('2xl de la variante ↔ XXL de la guía: fila y SIZE de isu', ['C1:2', 'XXL', true], [por['REM-N-2XL'].filaGuia, por['REM-N-2XL'].talleGuia, por['REM-N-2XL'].publicable]);
+  chk('2xl de la variante ↔ fila 2XL de la guía', ['C1:2', '2XL', true], [por['REM-N-2XL'].filaGuia, por['REM-N-2XL'].talleGuia, por['REM-N-2XL'].publicable]);
   chk('talle que no está en la guía de isu', [['TALLE_FUERA_DE_GUIA'], false], [por['REM-N-XS'].problemas.map((p) => p.codigo), por['REM-N-XS'].publicable]);
   const item = s.armarItem({ modelo, producto: vista[0], variante: por['REM-N-2XL'] });
   const a = (id) => item.attributes.find((x) => x.id === id)?.value_name;
-  chk('SIZE_GRID_ID y SIZE_GRID_ROW_ID son de la guía creada, y el SIZE coincide con la fila', ['C1', 'C1:2', 'XXL'], [a('SIZE_GRID_ID'), a('SIZE_GRID_ROW_ID'), a('SIZE')]);
+  chk('SIZE_GRID_ID y SIZE_GRID_ROW_ID son de la guía creada, y el SIZE coincide con la fila', ['C1', 'C1:2', '2XL'], [a('SIZE_GRID_ID'), a('SIZE_GRID_ROW_ID'), a('SIZE')]);
+  tit('Publicaciones que ya existen: qué cambiarle a cada una');
+  const it = (attrs) => ({ id: 'MLA1', attributes: Object.entries(attrs).map(([id, value_name]) => ({ id, value_name })) });
+  chk('sin guía: le pone guía y fila, el talle 2XL queda igual', ['cambiaría', [{ id: 'SIZE_GRID_ID', value_name: 'C1' }, { id: 'SIZE_GRID_ROW_ID', value_name: 'C1:2' }]], [s.guiaDeItem(it({ SIZE: '2XL' }), buena.get('REM')).estado, s.guiaDeItem(it({ SIZE: '2XL' }), buena.get('REM')).cambios]);
+  chk('con la guía y la fila correctas: al día', 'al día', s.guiaDeItem(it({ SIZE: '2XL', SIZE_GRID_ID: 'C1', SIZE_GRID_ROW_ID: 'C1:2' }), buena.get('REM')).estado);
+  chk('talle escrito distinto: también se le pone el de la fila', { id: 'SIZE', value_name: '2XL' }, s.guiaDeItem(it({ SIZE: 'xxl', SIZE_GRID_ID: 'C1', SIZE_GRID_ROW_ID: 'C1:2' }), buena.get('REM')).cambios[0]);
+  chk('talle que falta medir: no se toca', 'sin fila', s.guiaDeItem(it({ SIZE: 'XS' }), buena.get('REM')).estado);
+  chk('guía con problemas: error, no se toca', 'error', s.guiaDeItem(it({ SIZE: 'S' }), { problemas: [{ mensaje: 'x' }] }).estado);
+
   const sin = s.armarVista({ productos, datos, parametros: s.PARAMETROS_POR_DEFECTO, modelo, fotos, publicados: new Map(), guias: new Map() });
   chk('producto sin guía resuelta: SIN_GUIA_ISU y ninguna variante publicable', [['SIN_GUIA_ISU'], 0], [sin[0].problemas.map((p) => p.codigo), sin[0].publicables]);
   const distintaVista = s.armarVista({ productos, datos, parametros: s.PARAMETROS_POR_DEFECTO, modelo, fotos, publicados: new Map(), guias: new Map([['REM', distinta.get('REM')]]) });
