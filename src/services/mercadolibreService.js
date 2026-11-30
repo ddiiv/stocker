@@ -194,6 +194,17 @@ export async function sincronizarFotosMl(simular) {
   return data;
 }
 
+/** Guía de talles de ML en todas las publicaciones de la cuenta. Arranca un trabajo; `simular` no crea ni escribe nada. */
+export async function asignarGuiasMl(simular) {
+  const { data } = await http.post("/mercadolibre/publicar/guias", { simular });
+  return data;
+}
+
+export async function getMlGuiasEstado() {
+  const { data } = await http.get("/mercadolibre/publicar/guias/estado");
+  return data;
+}
+
 export async function getMlFotosEstado() {
   const { data } = await http.get("/mercadolibre/publicar/fotos/estado");
   return data;

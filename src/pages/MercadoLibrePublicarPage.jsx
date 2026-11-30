@@ -7,7 +7,7 @@ import {
 import {
   previewMlSync, getMlPublicarParametros, setMlPublicarParametros, vistaPreviaMlPublicar,
   validarMlPublicar, descontarMlPublicadas, unificarColoresMl, publicarMl, getMlPublicarEstado,
-  sincronizarFotosMl, getMlFotosEstado,
+  sincronizarFotosMl, getMlFotosEstado, asignarGuiasMl, getMlGuiasEstado,
 } from "../services/mercadolibreService";
 import { fetchProductGroups } from "../services/productService";
 import { PageHeader, Card } from "../components/ui/Layout";
@@ -210,7 +210,16 @@ export default function MercadoLibrePublicarPage() {
 
       {trabajo && <Avance trabajo={trabajo} previa={previa} onCerrar={() => setTrabajo(null)} />}
 
-      <FotosDeLaTienda />
+      <PasadaMl
+        titulo="Fotos de la tienda en Mercado Libre"
+        texto="Pone en cada publicación las fotos que hoy tiene la tienda para su color, con la tarjeta de colores y la guía de talles al final. Las que ya están al día no se tocan."
+        arrancar={sincronizarFotosMl} estado={getMlFotosEstado} confirmar="Se reemplazan las fotos de esas publicaciones de Mercado Libre por las de la tienda."
+      />
+      <PasadaMl
+        titulo="Guía de talles en Mercado Libre"
+        texto="Crea en Mercado Libre la guía de talles de cada producto con las medidas de su guía de isu, y se la asigna a cada publicación con la fila de su talle. Los talles que la guía de isu todavía no tiene quedan como están: cuando se midan, la guía de ML se amplía y se asignan en la próxima pasada."
+        arrancar={asignarGuiasMl} estado={getMlGuiasEstado} confirmar="Se crean las guías que falten en Mercado Libre (no se pueden borrar) y se les asigna a esas publicaciones."
+      />
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
@@ -532,43 +541,39 @@ function Avance({ trabajo, previa, onCerrar }) {
 }
 
 /*
- * Pone en todas las publicaciones de la cuenta las fotos que hoy tiene la tienda
- * (las del color, las generales, la tarjeta de colores y la guía de talles).
- * Primero se simula y se ve cuántas cambiarían; recién después se aplica.
+ * Una pasada sobre todas las publicaciones de la cuenta (fotos de la tienda, guía de talles).
+ * Primero se simula y se ve qué cambiaría; recién después se aplica.
  */
-function FotosDeLaTienda() {
+function PasadaMl({ titulo, texto, arrancar: iniciar, estado, confirmar }) {
   const [trabajo, setTrabajo] = useState(null);
   const [error, setError] = useState("");
   const timer = useRef(null);
 
   useEffect(() => {
-    getMlFotosEstado().then((t) => { if (t.estado !== "ninguno") setTrabajo(t); }).catch(() => {});
+    estado().then((t) => { if (t.estado !== "ninguno") setTrabajo(t); }).catch(() => {});
     return () => clearTimeout(timer.current);
   }, []);
   useEffect(() => {
     if (trabajo?.estado !== "corriendo") return;
     timer.current = setTimeout(async () => {
-      try { setTrabajo(await getMlFotosEstado()); } catch { /* vuelve a probar en la próxima vuelta */ }
+      try { setTrabajo(await estado()); } catch { /* vuelve a probar en la próxima vuelta */ }
     }, 2000);
   }, [trabajo]);
 
   async function arrancar(simular) {
-    if (!simular && !window.confirm(`Se reemplazan las fotos de ${r?.cambiarian ?? "las"} publicaciones de Mercado Libre por las de la tienda. ¿Seguimos?`)) return;
+    if (!simular && !window.confirm(`${r?.cambiarian ?? ""} publicaciones. ${confirmar} ¿Seguimos?`)) return;
     setError("");
-    try { setTrabajo(await sincronizarFotosMl(simular)); }
+    try { setTrabajo(await iniciar(simular)); }
     catch (e) { setError(msg(e, "No se pudo empezar.")); }
   }
 
   const corriendo = trabajo?.estado === "corriendo";
   const r = trabajo?.estado === "listo" ? trabajo.resultado : null;
-  const errores = r ? Object.entries(r.porItem).filter(([, x]) => x.estado === "error") : [];
+  const errores = r ? Object.entries(r.porItem).filter(([, x]) => x.estado === "error" || x.estado === "sin fila") : [];
   return (
     <Card className="mb-4">
-      <p className="font-display text-sm font-semibold text-ink-950">Fotos de la tienda en Mercado Libre</p>
-      <p className="mt-1 text-sm text-ink-600">
-        Pone en cada publicación las fotos que hoy tiene la tienda para su color, con la tarjeta de colores y la guía de talles al final.
-        Las que ya están al día no se tocan.
-      </p>
+      <p className="font-display text-sm font-semibold text-ink-950">{titulo}</p>
+      <p className="mt-1 text-sm text-ink-600">{texto}</p>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <button className="btn-ghost" disabled={corriendo} onClick={() => arrancar(true)}>Ver qué cambiaría</button>
         {r?.simular && r.cambiarian > 0 && (
@@ -583,11 +588,12 @@ function FotosDeLaTienda() {
           <p>
             {r.publicaciones} publicaciones: {r.alDia} al día
             {r.simular ? `, ${r.cambiarian} cambiarían` : `, ${r.actualizadas} actualizadas`}
-            {r.conError ? `, ${r.conError} con error` : ""}{r.omitidas.length ? `, ${r.omitidas.length} sin tocar` : ""}.
+            {r.sinFila ? `, ${r.sinFila} con talles sin medir` : ""}{r.conError ? `, ${r.conError} con error` : ""}{r.omitidas.length ? `, ${r.omitidas.length} sin tocar` : ""}.
           </p>
           {(errores.length > 0 || r.omitidas.length > 0) && (
             <ul className="mt-2 max-h-48 list-disc overflow-y-auto pl-5 text-xs text-ink-600">
               {errores.map(([id, x]) => <li key={id}>{id} ({x.sku}): {x.error}</li>)}
+              {Object.entries(r.porItem).filter(([, x]) => x.estado === "cambiaría" && x.detalle).slice(0, 50).map(([id, x]) => <li key={`c-${id}`}>{id} ({x.sku}): {x.detalle}</li>)}
               {r.omitidas.map((o) => <li key={`${o.itemId}-${o.sku}`}>{o.itemId} ({o.sku}): {o.motivo}</li>)}
             </ul>
           )}
