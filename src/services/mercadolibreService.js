@@ -188,6 +188,17 @@ export async function publicarMl(cuerpo) {
   return data;
 }
 
+/** Fotos de la tienda en todas las publicaciones de la cuenta. Arranca un trabajo; `simular` sólo cuenta. */
+export async function sincronizarFotosMl(simular) {
+  const { data } = await http.post("/mercadolibre/publicar/fotos", { simular });
+  return data;
+}
+
+export async function getMlFotosEstado() {
+  const { data } = await http.get("/mercadolibre/publicar/fotos/estado");
+  return data;
+}
+
 export async function getMlPublicarEstado() {
   const { data } = await http.get("/mercadolibre/publicar/estado");
   return data;

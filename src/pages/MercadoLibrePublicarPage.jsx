@@ -7,6 +7,7 @@ import {
 import {
   previewMlSync, getMlPublicarParametros, setMlPublicarParametros, vistaPreviaMlPublicar,
   validarMlPublicar, descontarMlPublicadas, unificarColoresMl, publicarMl, getMlPublicarEstado,
+  sincronizarFotosMl, getMlFotosEstado,
 } from "../services/mercadolibreService";
 import { fetchProductGroups } from "../services/productService";
 import { PageHeader, Card } from "../components/ui/Layout";
@@ -208,6 +209,8 @@ export default function MercadoLibrePublicarPage() {
       )}
 
       {trabajo && <Avance trabajo={trabajo} previa={previa} onCerrar={() => setTrabajo(null)} />}
+
+      <FotosDeLaTienda />
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
@@ -524,6 +527,72 @@ function Avance({ trabajo, previa, onCerrar }) {
           </ul>
         </div>
       ))}
+    </Card>
+  );
+}
+
+/*
+ * Pone en todas las publicaciones de la cuenta las fotos que hoy tiene la tienda
+ * (las del color, las generales, la tarjeta de colores y la guía de talles).
+ * Primero se simula y se ve cuántas cambiarían; recién después se aplica.
+ */
+function FotosDeLaTienda() {
+  const [trabajo, setTrabajo] = useState(null);
+  const [error, setError] = useState("");
+  const timer = useRef(null);
+
+  useEffect(() => {
+    getMlFotosEstado().then((t) => { if (t.estado !== "ninguno") setTrabajo(t); }).catch(() => {});
+    return () => clearTimeout(timer.current);
+  }, []);
+  useEffect(() => {
+    if (trabajo?.estado !== "corriendo") return;
+    timer.current = setTimeout(async () => {
+      try { setTrabajo(await getMlFotosEstado()); } catch { /* vuelve a probar en la próxima vuelta */ }
+    }, 2000);
+  }, [trabajo]);
+
+  async function arrancar(simular) {
+    if (!simular && !window.confirm(`Se reemplazan las fotos de ${r?.cambiarian ?? "las"} publicaciones de Mercado Libre por las de la tienda. ¿Seguimos?`)) return;
+    setError("");
+    try { setTrabajo(await sincronizarFotosMl(simular)); }
+    catch (e) { setError(msg(e, "No se pudo empezar.")); }
+  }
+
+  const corriendo = trabajo?.estado === "corriendo";
+  const r = trabajo?.estado === "listo" ? trabajo.resultado : null;
+  const errores = r ? Object.entries(r.porItem).filter(([, x]) => x.estado === "error") : [];
+  return (
+    <Card className="mb-4">
+      <p className="font-display text-sm font-semibold text-ink-950">Fotos de la tienda en Mercado Libre</p>
+      <p className="mt-1 text-sm text-ink-600">
+        Pone en cada publicación las fotos que hoy tiene la tienda para su color, con la tarjeta de colores y la guía de talles al final.
+        Las que ya están al día no se tocan.
+      </p>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <button className="btn-ghost" disabled={corriendo} onClick={() => arrancar(true)}>Ver qué cambiaría</button>
+        {r?.simular && r.cambiarian > 0 && (
+          <button className="btn-primary" disabled={corriendo} onClick={() => arrancar(false)}>Actualizar {r.cambiarian} publicaciones</button>
+        )}
+        {corriendo && <span className="text-sm text-ink-500">Revisando… {trabajo.progreso?.hechos ?? 0} de {trabajo.progreso?.total ?? "?"}</span>}
+      </div>
+      {error && <p className="mt-2 text-sm text-brick-500">{error}</p>}
+      {trabajo?.estado === "error" && <p className="mt-2 text-sm text-brick-500">{trabajo.error}</p>}
+      {r && (
+        <div className="mt-3 text-sm text-ink-700">
+          <p>
+            {r.publicaciones} publicaciones: {r.alDia} al día
+            {r.simular ? `, ${r.cambiarian} cambiarían` : `, ${r.actualizadas} actualizadas`}
+            {r.conError ? `, ${r.conError} con error` : ""}{r.omitidas.length ? `, ${r.omitidas.length} sin tocar` : ""}.
+          </p>
+          {(errores.length > 0 || r.omitidas.length > 0) && (
+            <ul className="mt-2 max-h-48 list-disc overflow-y-auto pl-5 text-xs text-ink-600">
+              {errores.map(([id, x]) => <li key={id}>{id} ({x.sku}): {x.error}</li>)}
+              {r.omitidas.map((o) => <li key={`${o.itemId}-${o.sku}`}>{o.itemId} ({o.sku}): {o.motivo}</li>)}
+            </ul>
+          )}
+        </div>
+      )}
     </Card>
   );
 }
