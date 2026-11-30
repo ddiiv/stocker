@@ -413,20 +413,22 @@ const sinEspera = async () => {};
     chk('formato viejo y sin fotos en la tienda no se tocan', ['MLA3', 'MLA4'], omitidas.map((o) => o.itemId));
     const puts = [];
     const http = {
-      get: async (url) => (url.includes('/categories/')
-        ? { data: { max_pictures_per_item: 3 } }
-        : { data: ['MLA1', 'MLA2'].map((id) => ({ code: 200, body: { id, category_id: 'C1', pictures: [{}] } })) }),
+      get: async () => ({ data: { max_pictures_per_item: 3 } }),
       put: async (url, body) => { if (url.endsWith('MLA2')) throw Object.assign(new Error('x'), { response: { status: 400, data: { message: 'no' } } }); puts.push([url, body]); },
     };
+    const leerItems = async (ids) => ids.map((id) => ({ id, category_id: 'C1', pictures: [{}] }));
     const guardados = [];
     const dos = new Map([...planes].filter(([id]) => id !== 'MLA5'));
-    const sim = await s.aplicarFotos({ planes: dos, hechos: new Map(), simular: true, headers: {}, http, esperar: sinEspera });
+    const sim = await s.aplicarFotos({ planes: dos, hechos: new Map(), simular: true, headers: {}, http, esperar: sinEspera, leerItems });
     chk('simular no escribe', [0, 'cambiaría'], [puts.length, sim.MLA1.estado]);
-    const r = await s.aplicarFotos({ planes: dos, hechos: new Map(), simular: false, headers: {}, http, esperar: sinEspera, guardar: async (id, h) => guardados.push([id, h]) });
+    const r = await s.aplicarFotos({ planes: dos, hechos: new Map(), simular: false, headers: {}, http, esperar: sinEspera, leerItems, guardar: async (id, h) => guardados.push([id, h]) });
     chk('recorta al tope de la categoría sin perder colores y guía', [{ source: 'r1' }, { source: 'col' }, { source: 'guia' }], puts[0][1].pictures);
     chk('guarda el hash sólo de la que ML aceptó', [['MLA1'], 'error'], [guardados.map((g) => g[0]), r.MLA2.estado]);
-    const otra = await s.aplicarFotos({ planes: dos, hechos: new Map([['MLA1', guardados[0][1]]]), simular: false, headers: {}, http, esperar: sinEspera });
+    const otra = await s.aplicarFotos({ planes: dos, hechos: new Map([['MLA1', guardados[0][1]]]), simular: false, headers: {}, http, esperar: sinEspera, leerItems });
     chk('con el mismo hash queda al día y no se manda de nuevo', ['al día', 1], [otra.MLA1.estado, puts.length]);
+    const caida = await s.aplicarFotos({ planes: dos, hechos: new Map(), simular: true, headers: {}, http, esperar: sinEspera,
+      leerItems: async () => { throw Object.assign(new Error('Request failed with status code 403'), { response: { status: 403, data: { message: 'forbidden' } } }); } });
+    chk('si ML no deja leer, esas quedan con el error y la pasada termina', ['error', 'error', true], [caida.MLA1.estado, caida.MLA2.estado, caida.MLA1.error.includes('403')]);
   }
 
   console.log(`\nPasaron ${ok} de ${ok + ko}`);

@@ -1151,21 +1151,25 @@ function planDeFotos({ publicados, porSku }) {
   return { planes, omitidas };
 }
 
-async function aplicarFotos({ planes, hechos, simular, headers, http = ml.httpML, esperar = dormir, guardar = async () => {}, onProgreso = () => {} }) {
+// Se leen con ml.traerItems (/items/bulk): el multiget /items?ids= de siempre ML lo dio de baja y contesta 403.
+async function aplicarFotos({ planes, hechos, simular, headers, http = ml.httpML, esperar = dormir, guardar = async () => {}, onProgreso = () => {}, leerItems = (ids) => ml.traerItems(ids, headers) }) {
   const ids = [...planes.keys()];
   const porItem = {};
   const maxDe = new Map();
   let n = 0;
   onProgreso({ total: ids.length, hechos: 0 });
   for (let i = 0; i < ids.length; i += 20) {
-    const { data } = await con429(() => http.get(`${ML_API}/items`, { headers, params: { ids: ids.slice(i, i + 20).join(','), attributes: 'id,status,category_id,pictures' } }), { esperar });
-    const leidos = new Map((data || []).filter((r) => r.code === 200 && r.body).map((r) => [String(r.body.id), r.body]));
+    let leidos = new Map();
+    let fallo = 'No se pudo leer la publicación en Mercado Libre.';
+    try {
+      leidos = new Map((await con429(() => leerItems(ids.slice(i, i + 20)), { esperar })).map((it) => [String(it.id), it]));
+    } catch (e) { fallo = `No se pudo leer la publicación en Mercado Libre (${textoDeError(e)}).`; }
     for (const itemId of ids.slice(i, i + 20)) {
       const plan = planes.get(itemId);
       const item = leidos.get(itemId);
       n += 1;
       onProgreso({ total: ids.length, hechos: n });
-      if (!item) { porItem[itemId] = { sku: plan.sku, estado: 'error', error: 'No se pudo leer la publicación en Mercado Libre.' }; continue; }
+      if (!item) { porItem[itemId] = { sku: plan.sku, estado: 'error', error: fallo }; continue; }
       if (!maxDe.has(item.category_id)) {
         let max = TOPE_FOTOS_DEFECTO;
         try {
