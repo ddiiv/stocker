@@ -273,6 +273,23 @@ const publicarTanda = async (req, res, next) => {
   } catch (e) { next(e); }
 };
 
+/* Fotos de la tienda en las publicaciones que ya existen. `simular` (por defecto) sólo cuenta qué cambiaría. */
+const publicarFotos = async (req, res, next) => {
+  try {
+    const { businessId } = req.auth;
+    const simular = req.body?.simular !== false;
+    const clave = `ml-fotos:${businessId}`;
+    if (trabajos.estado(clave).estado === 'corriendo') return res.status(409).json({ message: 'Ya hay una pasada de fotos en curso: esperá a que termine.' });
+    return res.status(202).json(trabajos.iniciar(clave, (avisar) => mlPublicar
+      .sincronizarFotos(businessId, { simular, onProgreso: avisar })
+      .then((r) => ({ ok: true, ...r }))));
+  } catch (e) { return next(e); }
+};
+
+const publicarFotosEstado = async (req, res, next) => {
+  try { res.json(trabajos.estado(`ml-fotos:${req.auth.businessId}`)); } catch (e) { next(e); }
+};
+
 const publicarEstado = async (req, res, next) => {
   try { res.json(trabajos.estado(`ml-publicar:${req.auth.businessId}`)); } catch (e) { next(e); }
 };
@@ -489,5 +506,5 @@ const notificacion = async (req, res) => {
 };
 
 module.exports = { status, authUrl, callback, disconnect, preview, sync, importarPedidos, getLocales, setLocales, listLinks, upsertLink, deleteLink, notificacion, cobertura, republicar, reactivar, importarEstado,
-  publicarParametros, publicarGuardarParametros, publicarVistaPrevia, publicarMedidas, publicarValidar, publicarDescuento, publicarUnificarColores, publicarTanda, publicarEstado,
+  publicarParametros, publicarGuardarParametros, publicarVistaPrevia, publicarMedidas, publicarValidar, publicarDescuento, publicarUnificarColores, publicarTanda, publicarEstado, publicarFotos, publicarFotosEstado,
   adminVincular, adminDesvincular, adminListar, adminDescripcion, adminGuardarDescripcion, adminNombre, adminEstado, adminColores, adminCalcular, adminPreciosVista, adminPreciosAplicar, adminPreciosEstado };

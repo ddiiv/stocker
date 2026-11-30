@@ -23,7 +23,8 @@
 
 const axios = require('axios');
 const { Op } = require('sequelize');
-const { MercadoLibreAccount, MercadoLibreLink, MercadoLibreGuia, Product, ProductVariant } = require('../models');
+const crypto = require('crypto');
+const { MercadoLibreAccount, MercadoLibreLink, MercadoLibreGuia, MercadoLibreFoto, Product, ProductVariant } = require('../models');
 const stockService = require('./stockService');
 const ml = require('./mercadolibreService');
 const guiasMl = require('./mercadolibreGuiasService');
@@ -1112,12 +1113,108 @@ async function publicar(businessId, pedido, { onProgreso = () => {}, http } = {}
   };
 }
 
+
+// ── Fotos de las publicaciones que ya existen ─────────────────────
+/*
+ * Pone en cada publicación de la cuenta las fotos que hoy tiene la tienda para
+ * su SKU (las de su color, las generales, y al final la tarjeta de colores y la
+ * guía de talles), con el tope de fotos de su categoría. La tienda manda.
+ *
+ * ML no devuelve la URL de origen de sus fotos, así que se guarda el hash de la
+ * lista mandada (MercadoLibreFoto): la primera pasada actualiza todas y las
+ * siguientes sólo las que cambiaron en la tienda.
+ *
+ * Nunca deja una publicación sin fotos: si la tienda no tiene fotos reales para
+ * ese SKU, la publicación no se toca. Las del formato viejo (una publicación
+ * con variaciones) tampoco: ahí las fotos son de toda la publicación y cada
+ * variación elige las suyas, y eso no se reescribe a ciegas.
+ */
+const hashFotos = (urls) => crypto.createHash('sha1').update(urls.join('\n')).digest('hex');
+
+/** Publicación → qué fotos le van. Sin I/O. */
+function planDeFotos({ publicados, porSku }) {
+  const planes = new Map(); // itemId → { sku, urls, autos }
+  const omitidas = [];
+  for (const [sku, p] of publicados) {
+    const itemId = String(p.mlItemId);
+    if (p.mlVariationId) { omitidas.push({ sku, itemId, motivo: 'Publicación del formato viejo (con variaciones): las fotos se cambian a mano.' }); continue; }
+    if (planes.has(itemId)) continue; // otro SKU de la misma publicación: van las del primero
+    const f = porSku.get(sku);
+    if (!f?.urls.length) { omitidas.push({ sku, itemId, motivo: 'La tienda no tiene fotos para este SKU: se deja como está.' }); continue; }
+    planes.set(itemId, { sku, urls: f.urls, autos: f.autos });
+  }
+  return { planes, omitidas };
+}
+
+async function aplicarFotos({ planes, hechos, simular, headers, http = ml.httpML, esperar = dormir, guardar = async () => {}, onProgreso = () => {} }) {
+  const ids = [...planes.keys()];
+  const porItem = {};
+  const maxDe = new Map();
+  let n = 0;
+  onProgreso({ total: ids.length, hechos: 0 });
+  for (let i = 0; i < ids.length; i += 20) {
+    const { data } = await con429(() => http.get(`${ML_API}/items`, { headers, params: { ids: ids.slice(i, i + 20).join(','), attributes: 'id,status,category_id,pictures' } }), { esperar });
+    const leidos = new Map((data || []).filter((r) => r.code === 200 && r.body).map((r) => [String(r.body.id), r.body]));
+    for (const itemId of ids.slice(i, i + 20)) {
+      const plan = planes.get(itemId);
+      const item = leidos.get(itemId);
+      n += 1;
+      onProgreso({ total: ids.length, hechos: n });
+      if (!item) { porItem[itemId] = { sku: plan.sku, estado: 'error', error: 'No se pudo leer la publicación en Mercado Libre.' }; continue; }
+      if (!maxDe.has(item.category_id)) {
+        let max = TOPE_FOTOS_DEFECTO;
+        try {
+          const { data: cat } = await con429(() => http.get(`${ML_API}/categories/${item.category_id}`, { headers }), { esperar });
+          max = Number(cat.max_pictures_per_item_var || cat.max_pictures_per_item) || TOPE_FOTOS_DEFECTO;
+        } catch { /* se queda en el tope por defecto */ }
+        maxDe.set(item.category_id, max);
+      }
+      const urls = recortarFotos(plan.urls, plan.autos, maxDe.get(item.category_id));
+      const hash = hashFotos(urls);
+      const base = { sku: plan.sku, antes: (item.pictures || []).length, despues: urls.length };
+      if (hechos.get(itemId) === hash) { porItem[itemId] = { ...base, estado: 'al día' }; continue; }
+      if (simular) { porItem[itemId] = { ...base, estado: 'cambiaría' }; continue; }
+      try {
+        await con429(() => http.put(`${ML_API}/items/${itemId}`, { pictures: urls.map((source) => ({ source })) }, { headers }), { esperar });
+        await guardar(itemId, hash);
+        porItem[itemId] = { ...base, estado: 'actualizada' };
+      } catch (e) {
+        porItem[itemId] = { ...base, estado: 'error', error: textoDeError(e) };
+      }
+    }
+  }
+  return porItem;
+}
+
+async function sincronizarFotos(businessId, { simular = true, onProgreso, http, esperar } = {}) {
+  const cuenta = await cuentaDe(businessId);
+  const params = parametrosDe(cuenta);
+  const headers = { Authorization: `Bearer ${await ml.tokenValido(cuenta)}` };
+  const fotosUrl = params.fotosUrl || `${params.tiendaUrl}/fotos`;
+  cache.delete(`fotos:${params.tiendaUrl}:${fotosUrl}`); // las de recién, no las de hace 15 minutos
+  const indice = await indiceDeFotos(params.tiendaUrl, fotosUrl, { http });
+  // Con productos de la tienda sin leer, sus SKU saldrían "sin fotos": mejor no tocar nada.
+  if (indice.fallidos) throw Object.assign(new Error(`No se pudieron leer ${indice.fallidos} productos de la tienda: probá de nuevo en un rato.`), { status: 502 });
+  const { porSku: publicados } = await ml.destinosDeLaCuenta(cuenta, businessId);
+  const { planes, omitidas } = planDeFotos({ publicados, porSku: indice.porSku });
+  const filas = await MercadoLibreFoto.findAll({ where: { businessId, mlItemId: [...planes.keys()] } });
+  const hechos = new Map(filas.map((f) => [f.mlItemId, f.hash]));
+  const guardar = async (mlItemId, hash) => {
+    const [fila, nueva] = await MercadoLibreFoto.findOrCreate({ where: { businessId, mlItemId }, defaults: { businessId, mlItemId, hash } });
+    if (!nueva) await fila.update({ hash });
+  };
+  const porItem = await aplicarFotos({ planes, hechos, simular, headers, http, esperar, guardar, onProgreso });
+  const n = (e) => Object.values(porItem).filter((r) => r.estado === e).length;
+  return { simular, publicaciones: planes.size, alDia: n('al día'), cambiarian: n('cambiaría'), actualizadas: n('actualizada'), conError: n('error'), omitidas, porItem };
+}
+
 module.exports = {
   PARAMETROS_POR_DEFECTO,
   parametros, guardarParametros, validarParametros,
   precioMl, fotosPorColor, recortarFotos, indiceDeFotos, leerModelo, armarVista, armarItem,
   publicarItems, validarItems, con429, ponerDescuento, renovarDescuentos,
   vistaPrevia, validar, publicar, validarPedido, medidasDeDominios, resolverGuias, leerGuia, descontarPublicadas, unificarColores, coloresPublicados,
+  planDeFotos, aplicarFotos, sincronizarFotos,
   // Para la administración de publicaciones (mercadolibreAdminService).
   textoDeError, aplicarColor, claveColor, tiene3Cuotas, precioConDescuento, DESCUENTO_MIN_PCT, TOPE_FAMILY_NAME,
   conCache, olvidar: (clave) => cache.delete(clave),

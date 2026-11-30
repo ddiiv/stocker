@@ -576,6 +576,8 @@ r.get   ('/mercadolibre/publicar/medidas',      ...permisoPublicar, mlCtrl.publi
 r.post  ('/mercadolibre/publicar/validar',      ...permisoPublicar, mlCtrl.publicarValidar);
 r.post  ('/mercadolibre/publicar/descuento',    ...permisoPublicar, mlCtrl.publicarDescuento);
 r.post  ('/mercadolibre/publicar/unificar-colores', ...permisoPublicar, mlCtrl.publicarUnificarColores);
+r.post  ('/mercadolibre/publicar/fotos',        ...permisoPublicar, mlCtrl.publicarFotos);
+r.get   ('/mercadolibre/publicar/fotos/estado', ...permisoPublicar, mlCtrl.publicarFotosEstado);
 r.post  ('/mercadolibre/publicar',              ...permisoPublicar, mlCtrl.publicarTanda);
 r.get   ('/mercadolibre/publicar/estado',       ...permisoPublicar, mlCtrl.publicarEstado);
 // "Mis publicaciones" y la calculadora de precios (mercadolibreAdminService): mismo permiso que publicar.

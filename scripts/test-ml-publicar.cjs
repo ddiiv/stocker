@@ -385,6 +385,37 @@ const sinEspera = async () => {};
   const v = await s.validarItems({ items: mkItems(['OK', 'MAL']), http: httpVal, headers: {}, esperar: sinEspera });
   chk('ok y error con el texto de ML', [true, false, true], [v.porSku.OK.ok, v.porSku.MAL.ok, v.porSku.MAL.errores[0].includes('SIZE_GRID_ROW_ID invalido')]);
 
+  tit('Fotos de las publicaciones que ya existen');
+  {
+    const publicados = new Map([
+      ['A-R', { mlItemId: 'MLA1' }], ['A-N', { mlItemId: 'MLA2' }], ['A-N2', { mlItemId: 'MLA2' }],
+      ['B-R', { mlItemId: 'MLA3', mlVariationId: '99' }], ['C-R', { mlItemId: 'MLA4' }], ['D-R', { mlItemId: 'MLA5' }],
+    ]);
+    const porSku = new Map([
+      ['A-R', { urls: ['r1', 'r2', 'col', 'guia'], autos: 2 }], ['A-N', { urls: ['n1', 'col', 'guia'], autos: 2 }],
+      ['B-R', { urls: ['b1'], autos: 0 }], ['C-R', { urls: [], autos: 0 }], ['D-R', { urls: ['d1'], autos: 0 }],
+    ]);
+    const { planes, omitidas } = s.planDeFotos({ publicados, porSku });
+    chk('una publicación por ítem, con las fotos de su SKU', ['MLA1', 'MLA2', 'MLA5'], [...planes.keys()]);
+    chk('formato viejo y sin fotos en la tienda no se tocan', ['MLA3', 'MLA4'], omitidas.map((o) => o.itemId));
+    const puts = [];
+    const http = {
+      get: async (url) => (url.includes('/categories/')
+        ? { data: { max_pictures_per_item: 3 } }
+        : { data: ['MLA1', 'MLA2'].map((id) => ({ code: 200, body: { id, category_id: 'C1', pictures: [{}] } })) }),
+      put: async (url, body) => { if (url.endsWith('MLA2')) throw Object.assign(new Error('x'), { response: { status: 400, data: { message: 'no' } } }); puts.push([url, body]); },
+    };
+    const guardados = [];
+    const dos = new Map([...planes].filter(([id]) => id !== 'MLA5'));
+    const sim = await s.aplicarFotos({ planes: dos, hechos: new Map(), simular: true, headers: {}, http, esperar: sinEspera });
+    chk('simular no escribe', [0, 'cambiaría'], [puts.length, sim.MLA1.estado]);
+    const r = await s.aplicarFotos({ planes: dos, hechos: new Map(), simular: false, headers: {}, http, esperar: sinEspera, guardar: async (id, h) => guardados.push([id, h]) });
+    chk('recorta al tope de la categoría sin perder colores y guía', [{ source: 'r1' }, { source: 'col' }, { source: 'guia' }], puts[0][1].pictures);
+    chk('guarda el hash sólo de la que ML aceptó', [['MLA1'], 'error'], [guardados.map((g) => g[0]), r.MLA2.estado]);
+    const otra = await s.aplicarFotos({ planes: dos, hechos: new Map([['MLA1', guardados[0][1]]]), simular: false, headers: {}, http, esperar: sinEspera });
+    chk('con el mismo hash queda al día y no se manda de nuevo', ['al día', 1], [otra.MLA1.estado, puts.length]);
+  }
+
   console.log(`\nPasaron ${ok} de ${ok + ko}`);
   process.exit(ko ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

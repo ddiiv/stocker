@@ -950,6 +950,16 @@ const MercadoLibreGuia = db.define('MercadoLibreGuia', {
   nombre:     { type: DataTypes.STRING(80) },
 }, { tableName: 'mercadolibre_guias', indexes: [{ unique: true, fields: ['businessId', 'hash'] }] });
 
+// ─── MercadoLibreFoto (qué fotos de la tienda se le mandaron a cada publicación) ─────
+// ML no devuelve la URL de origen de una foto: sin esto no hay forma de saber si una publicación ya tiene
+// las fotos de la tienda. El hash es de la lista de URLs mandada. La crea `sync` (tabla nueva).
+const MercadoLibreFoto = db.define('MercadoLibreFoto', {
+  id:         { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
+  businessId: { type: DataTypes.INTEGER, allowNull: false },
+  mlItemId:   { type: DataTypes.STRING(30), allowNull: false },
+  hash:       { type: DataTypes.STRING(64), allowNull: false },
+}, { tableName: 'mercadolibre_fotos', indexes: [{ unique: true, fields: ['businessId', 'mlItemId'] }] });
+
 /* ─── MercadoLibreMensaje (lo que escribe el comprador) ──────────
  *
  * Se guarda en Stocker en vez de leerse de ML cada vez que alguien abre la
@@ -2595,7 +2605,7 @@ module.exports = {
   Business, BusinessLocation, BusinessCuit, BusinessArcaConfig, ArcaToken, VariantType, VariantStock,
   ArcaIntento,
   MercadoLibreAccount,
-  MercadoLibreLink, MercadoLibreGuia, MercadoLibreMensaje, MercadoLibreReclamo,
+  MercadoLibreLink, MercadoLibreGuia, MercadoLibreFoto, MercadoLibreMensaje, MercadoLibreReclamo,
   PedidoPlataforma, PedidoPlataformaItem, PlataformaCobro,
   Role, Employee, EmployeeSession, SesionCuenta, PasswordResetCode, AccountChangeCode, Client,
   Product, ProductVariant, StockMovement, PrecioCambio, PrecioCambioDetalle,
