@@ -385,6 +385,19 @@ const sinEspera = async () => {};
   const v = await s.validarItems({ items: mkItems(['OK', 'MAL']), http: httpVal, headers: {}, esperar: sinEspera });
   chk('ok y error con el texto de ML', [true, false, true], [v.porSku.OK.ok, v.porSku.MAL.ok, v.porSku.MAL.errores[0].includes('SIZE_GRID_ROW_ID invalido')]);
 
+  tit('Topes: 5 del color y 5 generales (colores y guía incluidas)');
+  {
+    const k = (n, extra = {}) => Array.from({ length: n }, (_, i) => ({ clave: `${extra.p || 'g'}${i}`, ...extra }));
+    const det = {
+      variantes: [{ sku: 'X-N', color: 'negro' }],
+      colores: [{ clave: 'negro', fotos: k(4, { p: 'c' }) }],
+      exhibicion: [...k(3, { p: 'm', color: 'negro' }), ...k(6), { clave: 'col', auto: 'colores' }, { clave: 'guia', auto: 'guia' }],
+    };
+    const [[, f]] = s.fotosPorColor(det, 'u');
+    const n = f.urls.map((x) => x.slice(2, -9));
+    chk('5 del color, 3 generales a mano y las 2 de la tienda', ['m0', 'm1', 'm2', 'c0', 'c1', 'g0', 'g1', 'g2', 'col', 'guia'], n);
+  }
+
   tit('Fotos de las publicaciones que ya existen');
   {
     const publicados = new Map([

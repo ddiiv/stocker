@@ -44,6 +44,8 @@ const ATRIBUTO_DE_ML = /^(FILTRABLE_|PACKAGE_|IS_\w+_BRAND$|SYI_PYMES_ID$|VERTIC
 // Lo que cabe en family_name en moda (max_title_length del dominio de remeras).
 const TOPE_FAMILY_NAME = 60;
 const TOPE_FOTOS_DEFECTO = 10;
+const FOTOS_POR_COLOR = 5;
+const FOTOS_GENERALES = 5; // tarjeta de colores y guía incluidas
 
 // ── Parámetros del negocio ────────────────────────────────────────
 
@@ -210,6 +212,8 @@ const TIMEOUT_TIENDA_MS = 10000;
  * de otro color: una remera negra publicada con la foto de la blanca es una
  * venta que vuelve. Sin ninguna foto real (propia o general a mano) queda vacío
  * y esa variante no se publica: ML exige foto y la guía no puede ser la portada.
+ * Topes (regla del dueño, 2026-11-30): hasta 5 del color y hasta 5 generales,
+ * contando entre las generales la tarjeta de colores y la guía (que no se recortan).
  * Devuelve [sku, { urls, autos }], con `autos` = cuántas del final son de la tienda.
  */
 function fotosPorColor(detalle, fotosUrl) {
@@ -226,7 +230,8 @@ function fotosPorColor(detalle, fotosUrl) {
       ...exhibicion.filter((f) => f.color === v.color).map(url),
       ...((detalle.colores || []).find((c) => c.clave === v.color)?.fotos || []).map(url),
     ] : [];
-    const reales = [...new Set([...propias, ...generales])];
+    const delColor = [...new Set(propias)].slice(0, FOTOS_POR_COLOR);
+    const reales = [...new Set([...delColor, ...generales.slice(0, Math.max(0, FOTOS_GENERALES - autos.length))])];
     salida.push([v.sku, reales.length ? { urls: [...reales, ...autos], autos: autos.length } : { urls: [], autos: 0 }]);
   }
   return salida;
