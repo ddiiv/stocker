@@ -44,22 +44,29 @@ const sinTildes = (t) => String(t ?? '').normalize('NFD').replace(/[̀-ͯ]/g, ''
 /** "Ancho de pecho" → "ancho pecho": sin tildes, sin signos y sin "de", "la" ni "del". */
 const normalizarMedida = (t) => sinTildes(t).replace(/[^a-z0-9ñ]+/g, ' ').split(' ').filter((w) => w && !['de', 'la', 'del'].includes(w)).join(' ');
 
-// Nombres viejos de isu → el nombre normalizado de ML. Los que ya coinciden normalizados no hacen falta.
+/*
+ * La clave para cruzar isu con ML. ML (respuesta real de technical_specs, 2026-11-30) dice
+ * "Ancho de la cintura de la prenda", "Ancho del hombro de la prenda", "Largo de la manga de
+ * la prenda"; isu, "Ancho de cintura", "Ancho de hombros", "Largo de manga". Sin "prenda" y
+ * con "hombros" en singular quedan iguales ("ancho cintura", "ancho hombro", "largo manga").
+ */
+const claveMedida = (t) => normalizarMedida(t).split(' ').filter((w) => w !== 'prenda').map((w) => (w === 'hombros' ? 'hombro' : w)).join(' ');
+
+// Nombres viejos de isu → la clave de ML. Los que ya coinciden no hacen falta.
 const ALIAS_MEDIDA = {
-  'largo total': 'largo prenda',
-  'ancho hombro': 'ancho hombros',
+  'largo total': 'largo',
   tiro: 'tiro delantero',
 };
 // Ambiguas o del cuerpo (contorno ≠ ancho): nunca se mapean, aunque ML tenga un atributo con ese nombre.
 const medidaRechazada = (n) => /^(contorno|cont)\b/.test(n) || n === 'pecho' || n === 'cintura';
 
 /** El nombre de un atributo de ML sin el sufijo de rango ("Ancho de pecho desde" → "ancho pecho"). */
-const nombreBase = (nombre) => normalizarMedida(nombre).replace(/\b(desde|hasta|minimo|maximo|min|max)\b/g, ' ').replace(/\s+/g, ' ').trim();
+const nombreBase = (nombre) => claveMedida(nombre).replace(/\b(desde|hasta|minimo|maximo|min|max)\b/g, ' ').replace(/\s+/g, ' ').trim();
 
 /** La medida de ML que corresponde a la de isu, o null. `medidas`: Map id base → { id, nombre, desde, hasta }. */
 function medidaDeMl(nombreIsu, medidas) {
-  const n = normalizarMedida(nombreIsu);
-  if (!n || medidaRechazada(n)) return null;
+  if (!normalizarMedida(nombreIsu) || medidaRechazada(normalizarMedida(nombreIsu))) return null;
+  const n = claveMedida(nombreIsu);
   for (const candidato of [n, ALIAS_MEDIDA[n]].filter(Boolean)) {
     for (const m of medidas.values()) if (nombreBase(m.nombre) === candidato) return m;
   }
@@ -86,7 +93,9 @@ function analizarEspecificaciones(crudo) {
     const marca = enPrenda || nodo.id === 'CLOTHING_MEASURE' || nodo.measure_type === 'CLOTHING_MEASURE';
     if (typeof nodo.id === 'string' && (nodo.value_type || nodo.tags)) {
       // La doc de ML marca las medidas de prenda con el tag CLOTHING_MEASURE.
-      atributos.push({ ...nodo, enPrenda: marca || (nodo.tags || []).includes('CLOTHING_MEASURE') });
+      // Las del cuerpo (BODY_MEASURE: contornos, altura) nunca: la guía de isu es de medidas de la prenda.
+      const tags = nodo.tags || [];
+      atributos.push({ ...nodo, enPrenda: !tags.includes('BODY_MEASURE') && (marca || tags.includes('CLOTHING_MEASURE')) });
       return; // sus `values` no son atributos
     }
     for (const [k, v] of Object.entries(nodo)) recorrer(v, marca || k === 'CLOTHING_MEASURE');
@@ -98,7 +107,7 @@ function analizarEspecificaciones(crudo) {
   for (const a of medidasAttr) {
     const base = a.id.replace(/_(FROM|TO)$/, '');
     const m = medidas.get(base) || { id: base, nombre: a.name || base, desde: null, hasta: null };
-    if (a.id.endsWith('_FROM')) { m.desde = a.id; m.nombre = a.name || m.nombre; } else m.hasta = a.id;
+    if (a.id.endsWith('_FROM')) { m.desde = a.id; m.nombre = a.name || m.nombre; m.requerida = (a.tags || []).includes('required'); } else m.hasta = a.id;
     medidas.set(base, m);
   }
   const lista = (a) => ({ id: a.id, nombre: a.name || a.id, values: (a.values || []).map((v) => ({ id: String(v.id), name: v.name })) });
@@ -158,6 +167,13 @@ function armarGuia({ guiaIsu, dominio, specs, modelo }) {
   const mapeo = (guiaIsu.medidas || []).map((m) => ({ isu: m.nombre, ml: medidaDeMl(m.nombre, specs.medidas) }));
   for (const m of mapeo) {
     if (!m.ml) problemas.push(problema('MEDIDA_SIN_EQUIVALENTE_ML', `La medida "${m.isu}" de la guía de isu no tiene equivalente en Mercado Libre para ${dominio}: corregila en isu para que use una medida de ML.`));
+  }
+  // Las que ML exige en cada fila (pantalones: ancho de cadera; remeras: ancho de pecho).
+  for (const req of [...specs.medidas.values()].filter((m) => m.requerida)) {
+    const i = mapeo.findIndex((m) => m.ml === req);
+    if (i < 0) { problemas.push(problema('MEDIDA_REQUERIDA_ML', `Mercado Libre exige "${req.nombre.replace(/ desde$/i, '')}" en ${dominio} y la guía de isu no la tiene.`)); continue; }
+    const sin = (guiaIsu.filas || []).filter((f) => !Array.isArray(f.valores?.[i]) || f.valores[i][0] == null).map((f) => f.talle);
+    if (sin.length) problemas.push(problema('MEDIDA_REQUERIDA_ML', `Mercado Libre exige "${mapeo[i].isu}" en todos los talles y la guía de isu no la tiene en ${sin.join(', ')}.`));
   }
   const repetidas = mapeo.filter((m, i) => m.ml && mapeo.findIndex((o) => o.ml === m.ml) !== i);
   for (const m of repetidas) problemas.push(problema('MEDIDA_REPETIDA_ML', `La medida "${m.isu}" cae en la misma medida de ML que otra de la guía (${m.ml.nombre}).`));
@@ -301,6 +317,6 @@ async function agregarFila(chartId, fila, headers, http) {
 
 module.exports = {
   puedeAmpliar, agregarFila,
-  normalizarTalle, normalizarMedida, medidaDeMl, analizarEspecificaciones, leerEspecificaciones, cuerpoEspecificaciones, dominioSinSitio,
+  normalizarTalle, normalizarMedida, claveMedida, medidaDeMl, analizarEspecificaciones, leerEspecificaciones, cuerpoEspecificaciones, dominioSinSitio,
   armarGuia, leerGuia, compararGuias, crearGuia,
 };

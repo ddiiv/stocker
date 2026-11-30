@@ -25,11 +25,12 @@ const attr = (id, name, extra = {}) => ({ id, name, value_type: 'number_unit', t
 const specsFalsas = {
   groups: [
     { id: 'CLOTHING_MEASURE', components: [{ attributes: [
-      attr('GARMENT_CHEST_WIDTH_FROM', 'Ancho de pecho'), attr('GARMENT_CHEST_WIDTH_TO', 'Ancho de pecho'),
-      attr('GARMENT_LENGTH_FROM', 'Largo de la prenda'), // sin _TO: no admite rango
-      attr('GARMENT_SHOULDER_WIDTH_FROM', 'Ancho de hombros'), attr('GARMENT_SHOULDER_WIDTH_TO', 'Ancho de hombros'),
-      attr('CHEST_CIRCUMFERENCE_FROM', 'Contorno de pecho'), attr('CHEST_CIRCUMFERENCE_TO', 'Contorno de pecho'),
-      attr('WAIST_FROM', 'Cintura'),
+      // Como en la respuesta real de ML: sólo el ancho de pecho es obligatorio en remeras.
+      attr('GARMENT_CHEST_WIDTH_FROM', 'Ancho de pecho'), attr('GARMENT_CHEST_WIDTH_TO', 'Ancho de pecho', { tags: [] }),
+      attr('GARMENT_LENGTH_FROM', 'Largo de la prenda', { tags: [] }), // sin _TO: no admite rango
+      attr('GARMENT_SHOULDER_WIDTH_FROM', 'Ancho de hombros', { tags: [] }), attr('GARMENT_SHOULDER_WIDTH_TO', 'Ancho de hombros', { tags: [] }),
+      attr('CHEST_CIRCUMFERENCE_FROM', 'Contorno de pecho', { tags: ['BODY_MEASURE', 'required'] }), attr('CHEST_CIRCUMFERENCE_TO', 'Contorno de pecho', { tags: ['BODY_MEASURE'] }),
+      attr('WAIST_FROM', 'Cintura', { tags: ['BODY_MEASURE'] }),
     ] }] },
     { id: 'OTROS', attributes: [
       attr('SIZE', 'Talle', { value_type: 'string' }),
@@ -102,9 +103,29 @@ const modelo = {
   chk('el dominio tiene _TO sólo en las que lo tienen', [true, false], [sp.medidas.get('GARMENT_CHEST_WIDTH').hasta != null, sp.medidas.get('GARMENT_LENGTH').hasta != null]);
   chk('el talle de la fila es una lista: va el id del valor', ['T_SHIRTS_FILTRABLE_SIZE', ['BRAND']], [sp.filaRequeridos[0].id, sp.guiaRequeridos.map((a) => a.id).filter((i) => i !== 'GENDER')]);
 
+  tit('Nombres reales de ML (technical_specs del 2026-11-30)');
+  {
+    const real = (id, name) => ({ id, name, value_type: 'number_unit', tags: ['CLOTHING_MEASURE', ...(id === 'GARMENT_HIP_WIDTH_FROM' ? ['required'] : [])] });
+    const spReal = g.analizarEspecificaciones({ input: { groups: [{ components: [{ attributes: [
+      real('GARMENT_HIP_WIDTH_FROM', 'Ancho de cadera de la prenda desde'), real('GARMENT_HIP_WIDTH_TO', 'Ancho de cadera de la prenda hasta'),
+      real('GARMENT_WAIST_WIDTH_FROM', 'Ancho de la cintura de la prenda desde'), real('GARMENT_LENGTH_FROM', 'Largo de la prenda desde'),
+      real('GARMENT_THIGH_WIDTH_FROM', 'Ancho de muslo de prenda desde'), real('GARMENT_FRONT_RISE_FROM', 'Tiro delantero de prenda desde'),
+      real('GARMENT_SHOULDER_WIDTH_FROM', 'Ancho del hombro de la prenda desde'), real('GARMENT_SLEEVE_LENGTH_FROM', 'Largo de la manga de la prenda desde'),
+      { id: 'HIP_CIRCUMFERENCE_FROM', name: 'Circunferencia de cadera desde', value_type: 'number_unit', tags: ['BODY_MEASURE', 'required'] },
+    ] }] }] } });
+    const de = (n) => g.medidaDeMl(n, spReal.medidas)?.id ?? null;
+    chk('isu ↔ ML con los nombres reales', ['GARMENT_WAIST_WIDTH', 'GARMENT_HIP_WIDTH', 'GARMENT_LENGTH', 'GARMENT_THIGH_WIDTH', 'GARMENT_FRONT_RISE', 'GARMENT_SHOULDER_WIDTH', 'GARMENT_SLEEVE_LENGTH', 'GARMENT_LENGTH', 'GARMENT_SHOULDER_WIDTH'],
+      ['Ancho de cintura', 'Ancho de cadera', 'Largo de la prenda', 'Ancho de muslo', 'Tiro', 'Ancho de hombros', 'Largo de manga', 'Largo total', 'Ancho hombro'].map(de));
+    chk('las medidas del cuerpo no se toman (contorno, circunferencia)', [null, false], [de('Contorno de cadera'), spReal.medidas.has('HIP_CIRCUMFERENCE')]);
+    const sinCadera = g.armarGuia({ guiaIsu: { nombre: 'X', medidas: [{ nombre: 'Ancho de cintura' }], filas: [{ talle: 'S', valores: [[40, 40]] }] }, dominio: 'PANTS', specs: spReal, modelo });
+    chk('falta la medida que ML exige (cadera en pantalones): se avisa', true, sinCadera.problemas.some((p) => p.codigo === 'MEDIDA_REQUERIDA_ML'));
+    const huecos = g.armarGuia({ guiaIsu: { nombre: 'X', medidas: [{ nombre: 'Ancho de cadera' }], filas: [{ talle: 'S', valores: [[50, 50]] }, { talle: 'M', valores: [null] }] }, dominio: 'PANTS', specs: spReal, modelo });
+    chk('la exigida vacía en un talle: se avisa cuál', true, huecos.problemas.some((p) => p.codigo === 'MEDIDA_REQUERIDA_ML' && p.mensaje.includes('M')));
+  }
+
   tit('Valores y nombre');
   const arm = g.armarGuia({ guiaIsu, dominio: 'T_SHIRTS', specs: sp, modelo });
-  chk('sin problemas', [], arm.problemas);
+  chk('sin problemas', [], arm.problemas.map((p) => p.mensaje));
   const fila = (t) => arm.payload.rows[arm.talles.indexOf(t)].attributes;
   const v = (t, id) => fila(t).find((a) => a.id === id)?.values[0];
   chk('valor simple [a, a]: sólo _FROM, con name y struct', [{ name: '50 cm', struct: { number: 50, unit: 'cm' } }, undefined], [v('S', 'GARMENT_CHEST_WIDTH_FROM'), v('S', 'GARMENT_CHEST_WIDTH_TO')]);
@@ -118,7 +139,9 @@ const modelo = {
   const rango = g.armarGuia({ guiaIsu: { ...guiaIsu, filas: [{ talle: 'S', valores: [[50, 50], [68, 70], [42, 44]] }] }, dominio: 'T_SHIRTS', specs: sp, modelo });
   chk('rango en una medida sin _TO: problema', ['MEDIDA_SIN_RANGO_ML'], rango.problemas.map((p) => p.codigo));
   const mala = g.armarGuia({ guiaIsu: { ...guiaIsu, medidas: [{ nombre: 'Contorno de pecho' }, { nombre: 'Largo total' }, { nombre: 'Cintura' }] }, dominio: 'T_SHIRTS', specs: sp, modelo });
-  chk('MEDIDA_SIN_EQUIVALENTE_ML con el nombre de la medida', [['MEDIDA_SIN_EQUIVALENTE_ML', 'MEDIDA_SIN_EQUIVALENTE_ML'], true, true], [mala.problemas.map((p) => p.codigo), mala.problemas[0].mensaje.includes('"Contorno de pecho"'), mala.problemas[1].mensaje.includes('"Cintura"')]);
+  const sinEq = mala.problemas.filter((p) => p.codigo === 'MEDIDA_SIN_EQUIVALENTE_ML');
+  chk('MEDIDA_SIN_EQUIVALENTE_ML con el nombre de la medida', [2, true, true], [sinEq.length, sinEq[0].mensaje.includes('"Contorno de pecho"'), sinEq[1].mensaje.includes('"Cintura"')]);
+  chk('y sin ancho de pecho, que ML exige en remeras', true, mala.problemas.some((p) => p.codigo === 'MEDIDA_REQUERIDA_ML'));
   const otroValor = g.armarGuia({ guiaIsu: { ...guiaIsu, filas: [{ ...guiaIsu.filas[0], valores: [[51, 51], [68, 68], [42, 44]] }, ...guiaIsu.filas.slice(1)] }, dominio: 'T_SHIRTS', specs: sp, modelo });
   chk('mismo contenido, mismo hash; un valor distinto, otro hash', [true, false], [g.armarGuia({ guiaIsu, dominio: 'T_SHIRTS', specs: sp, modelo }).hash === arm.hash, otroValor.hash === arm.hash]);
 
