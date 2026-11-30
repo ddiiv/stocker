@@ -24,7 +24,7 @@
 const axios = require('axios');
 const { Op } = require('sequelize');
 const crypto = require('crypto');
-const { MercadoLibreAccount, MercadoLibreLink, MercadoLibreGuia, MercadoLibreFoto, Product, ProductVariant } = require('../models');
+const { MercadoLibreAccount, MercadoLibreLink, MercadoLibreGuia, MercadoLibreFoto, PackComponente, Product, ProductVariant } = require('../models');
 const stockService = require('./stockService');
 const ml = require('./mercadolibreService');
 const guiasMl = require('./mercadolibreGuiasService');
@@ -1168,13 +1168,47 @@ async function publicar(businessId, pedido, { onProgreso = () => {}, http } = {}
 const hashFotos = (urls) => crypto.createHash('sha1').update(urls.join('\n')).digest('hex');
 
 /** Publicación → qué fotos le van. Sin I/O. */
-function planDeFotos({ publicados, porSku }) {
-  const planes = new Map(); // itemId → { sku, urls, autos }
+/*
+ * Los packs heredan del producto padre (regla del dueño, 2026-11-30): su guía de talles y, de las
+ * fotos, sólo las generales de la tienda (tarjeta de colores y guía). Las suyas ya están editadas
+ * en ML y se dejan. Devuelve SKU del pack → SKU de un componente; un pack que mezcla productos
+ * no tiene un padre y queda afuera (sigue como antes: sin guía ni fotos de la tienda).
+ */
+async function padresDePacks(businessId, skus) {
+  const packs = await ProductVariant.findAll({
+    where: { businessId, sku: skus, esPack: true },
+    attributes: ['id', 'sku'],
+    include: [{ model: PackComponente, as: 'componentes', include: [{ model: ProductVariant, as: 'componente', attributes: ['sku', 'productId'] }] }],
+  });
+  const salida = new Map();
+  for (const p of packs) {
+    const comps = p.componentes.map((c) => c.componente).filter((c) => c?.sku);
+    if (comps.length && new Set(comps.map((c) => c.productId)).size === 1) salida.set(p.sku, comps[0].sku);
+  }
+  return salida;
+}
+
+/** Las guías de isu por SKU con las de los packs agregadas: la del producto de su componente. */
+function guiasConPacks(guiasPorSku, packs) {
+  const g = new Map(guiasPorSku);
+  for (const [pack, comp] of packs) g.set(pack, guiasPorSku.get(comp) ?? null);
+  return g;
+}
+
+function planDeFotos({ publicados, porSku, packs = new Map() }) {
+  const planes = new Map(); // itemId → { sku, urls, autos, pack? }
   const omitidas = [];
   for (const [sku, p] of publicados) {
     const itemId = String(p.mlItemId);
     if (p.mlVariationId) { omitidas.push({ sku, itemId, motivo: 'Publicación del formato viejo (con variaciones): las fotos se cambian a mano.' }); continue; }
     if (planes.has(itemId)) continue; // otro SKU de la misma publicación: van las del primero
+    if (packs.has(sku)) {
+      const f = porSku.get(packs.get(sku));
+      const autos = f?.autos ? f.urls.slice(f.urls.length - f.autos) : [];
+      if (!autos.length) { omitidas.push({ sku, itemId, motivo: 'Pack: el producto padre no tiene tarjeta de colores ni guía en la tienda. Se deja como está.' }); continue; }
+      planes.set(itemId, { sku, urls: autos, autos: autos.length, pack: true });
+      continue;
+    }
     const f = porSku.get(sku);
     if (!f?.urls.length) { omitidas.push({ sku, itemId, motivo: 'La tienda no tiene fotos para este SKU: se deja como está.' }); continue; }
     planes.set(itemId, { sku, urls: f.urls, autos: f.autos });
@@ -1209,6 +1243,7 @@ async function aplicarFotos({ planes, hechos, simular, headers, http = ml.httpML
         } catch { /* se queda en el tope por defecto */ }
         maxDe.set(item.category_id, max);
       }
+      if (plan.pack) { porItem[itemId] = await fotosDePack({ itemId, plan, item, max: maxDe.get(item.category_id), hechos, simular, headers, http, esperar, guardar }); continue; }
       const urls = recortarFotos(plan.urls, plan.autos, maxDe.get(item.category_id));
       const hash = hashFotos(urls);
       const base = { sku: plan.sku, antes: (item.pictures || []).length, despues: urls.length };
@@ -1226,6 +1261,33 @@ async function aplicarFotos({ planes, hechos, simular, headers, http = ml.httpML
   return porItem;
 }
 
+/*
+ * Pack: sus fotos de ML quedan primero y al final van las generales del padre. Lo guardado es
+ * `pack:<cuántas agregamos>:<hash>`, para saber cuáles sacar si cambian (ML les cambia la URL).
+ * shortcut: si alguien edita a mano las fotos del pack después, la cuenta de las nuestras puede
+ * quedar corrida; si pasa, borrar su fila de mercadolibre_fotos y volver a correr.
+ */
+async function fotosDePack({ itemId, plan, item, max, hechos, simular, headers, http, esperar, guardar }) {
+  const hash = hashFotos(plan.urls);
+  const previo = /^pack:(\d+):(\w+)$/.exec(hechos.get(itemId) || '');
+  const actuales = item.pictures || [];
+  const propias = actuales.slice(0, actuales.length - (previo ? Number(previo[1]) : 0)).map((f) => ({ id: f.id }));
+  const base = { sku: plan.sku, antes: actuales.length };
+  if (previo?.[2] === hash) return { ...base, despues: actuales.length, estado: 'al día' };
+  if (!propias.length) return { ...base, estado: 'error', error: 'Pack sin fotos propias en Mercado Libre: se cargan a mano antes.' };
+  const fotos = recortarFotos([...propias, ...plan.urls.map((source) => ({ source }))], plan.autos, max);
+  const agregadas = fotos.filter((f) => f.source).length;
+  const r = { ...base, despues: fotos.length };
+  if (simular) return { ...r, estado: 'cambiaría' };
+  try {
+    await con429(() => http.put(`${ML_API}/items/${itemId}`, { pictures: fotos }, { headers }), { esperar });
+    await guardar(itemId, `pack:${agregadas}:${hash}`);
+    return { ...r, estado: 'actualizada' };
+  } catch (e) {
+    return { ...r, estado: 'error', error: textoDeError(e) };
+  }
+}
+
 async function sincronizarFotos(businessId, { simular = true, onProgreso, http, esperar } = {}) {
   const cuenta = await cuentaDe(businessId);
   const params = parametrosDe(cuenta);
@@ -1236,7 +1298,8 @@ async function sincronizarFotos(businessId, { simular = true, onProgreso, http, 
   // Con productos de la tienda sin leer, sus SKU saldrían "sin fotos": mejor no tocar nada.
   if (indice.fallidos) throw Object.assign(new Error(`No se pudieron leer ${indice.fallidos} productos de la tienda: probá de nuevo en un rato.`), { status: 502 });
   const { porSku: publicados } = await ml.destinosDeLaCuenta(cuenta, businessId);
-  const { planes, omitidas } = planDeFotos({ publicados, porSku: indice.porSku });
+  const packs = await padresDePacks(businessId, [...publicados.keys()]);
+  const { planes, omitidas } = planDeFotos({ publicados, porSku: indice.porSku, packs });
   const filas = await MercadoLibreFoto.findAll({ where: { businessId, mlItemId: [...planes.keys()] } });
   const hechos = new Map(filas.map((f) => [f.mlItemId, f.hash]));
   const guardar = async (mlItemId, hash) => {
@@ -1293,6 +1356,7 @@ async function asignarGuiasPublicadas(businessId, { simular = true, onProgreso =
     include: [{ model: Product, as: 'producto', required: true, where: { businessId } }],
   });
   const agrupadorDe = new Map(variantes.map((v) => [v.sku, v.producto.skuAgrupador]));
+  const guiasIsu = guiasConPacks(indice.guiasPorSku, await padresDePacks(businessId, [...porSku.keys()]));
   const omitidas = [];
   const porProducto = new Map(); // skuAgrupador → [{ sku, itemId }]
   const vistos = new Set();
@@ -1319,7 +1383,7 @@ async function asignarGuiasPublicadas(businessId, { simular = true, onProgreso =
       // La primera publicación del producto hace de modelo: de ahí salen el dominio, el género y la marca de la guía.
       const modelo = await leerModelo(lista[0].itemId, { headers, mlUserId: cuenta.mlUserId, http });
       const datos = new Map([[ag, { variantes: lista.map((x) => ({ sku: x.sku })) }]]);
-      g = (await resolverGuias({ businessId, productos: [{ skuAgrupador: ag }], datos, guiasIsu: indice.guiasPorSku, modeloDe: () => modelo, headers, http, crearDe: simular ? new Set() : new Set([ag]) })).get(ag);
+      g = (await resolverGuias({ businessId, productos: [{ skuAgrupador: ag }], datos, guiasIsu, modeloDe: () => modelo, headers, http, crearDe: simular ? new Set() : new Set([ag]) })).get(ag);
     } catch (e) {
       g = { problemas: [{ codigo: 'ERROR', mensaje: textoDeError(e) }] };
     }
@@ -1351,7 +1415,7 @@ module.exports = {
   precioMl, fotosPorColor, recortarFotos, indiceDeFotos, leerModelo, armarVista, armarItem,
   publicarItems, validarItems, con429, ponerDescuento, renovarDescuentos,
   vistaPrevia, validar, publicar, validarPedido, medidasDeDominios, resolverGuias, leerGuia, descontarPublicadas, unificarColores, coloresPublicados,
-  planDeFotos, aplicarFotos, sincronizarFotos, asignarGuiasPublicadas, guiaDeItem,
+  planDeFotos, aplicarFotos, guiasConPacks, sincronizarFotos, asignarGuiasPublicadas, guiaDeItem,
   // Para la administración de publicaciones (mercadolibreAdminService).
   textoDeError, aplicarColor, claveColor, tiene3Cuotas, precioConDescuento, DESCUENTO_MIN_PCT, TOPE_FAMILY_NAME,
   conCache, olvidar: (clave) => cache.delete(clave),

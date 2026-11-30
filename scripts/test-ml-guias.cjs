@@ -139,10 +139,11 @@ const modelo = {
   const rango = g.armarGuia({ guiaIsu: { ...guiaIsu, filas: [{ talle: 'S', valores: [[50, 50], [68, 70], [42, 44]] }] }, dominio: 'T_SHIRTS', specs: sp, modelo });
   chk('rango en una medida sin _TO: problema', ['MEDIDA_SIN_RANGO_ML'], rango.problemas.map((p) => p.codigo));
   const mala = g.armarGuia({ guiaIsu: { ...guiaIsu, medidas: [{ nombre: 'Contorno de pecho' }, { nombre: 'Largo total' }, { nombre: 'Cintura' }] }, dominio: 'T_SHIRTS', specs: sp, modelo });
-  const sinEq = mala.problemas.filter((p) => p.codigo === 'MEDIDA_SIN_EQUIVALENTE_ML');
-  chk('MEDIDA_SIN_EQUIVALENTE_ML con el nombre de la medida', [2, true, true], [sinEq.length, sinEq[0].mensaje.includes('"Contorno de pecho"'), sinEq[1].mensaje.includes('"Cintura"')]);
+  chk('las medidas que ML no acepta quedan sólo para isu, sin problema', [['Contorno de pecho', 'Cintura'], false], [mala.soloIsu, mala.problemas.some((p) => p.codigo === 'MEDIDA_SIN_EQUIVALENTE_ML')]);
   chk('y sin ancho de pecho, que ML exige en remeras', true, mala.problemas.some((p) => p.codigo === 'MEDIDA_REQUERIDA_ML'));
   const otroValor = g.armarGuia({ guiaIsu: { ...guiaIsu, filas: [{ ...guiaIsu.filas[0], valores: [[51, 51], [68, 68], [42, 44]] }, ...guiaIsu.filas.slice(1)] }, dominio: 'T_SHIRTS', specs: sp, modelo });
+  const conExtra = g.armarGuia({ guiaIsu: { ...guiaIsu, medidas: [...guiaIsu.medidas, { nombre: 'Ancho Bota' }], filas: guiaIsu.filas.map((f) => ({ ...f, valores: [...f.valores, [16, 16]] })) }, dominio: 'T_SHIRTS', specs: sp, modelo });
+  chk('una medida de más: no va a ML, mismas filas y mismo hash', [[], ['Ancho Bota'], JSON.stringify(arm.payload.rows), arm.hash], [conExtra.problemas, conExtra.soloIsu, JSON.stringify(conExtra.payload.rows), conExtra.hash]);
   chk('mismo contenido, mismo hash; un valor distinto, otro hash', [true, false], [g.armarGuia({ guiaIsu, dominio: 'T_SHIRTS', specs: sp, modelo }).hash === arm.hash, otroValor.hash === arm.hash]);
 
   tit('Resolver: simular no crea, publicar crea una vez, el resto reusa');
@@ -193,7 +194,7 @@ const modelo = {
   const sinGuia = await resolver(new Set(['REM']), { guiasIsu: new Map([['REM-N-S', null]]) });
   chk('producto sin guía en isu', ['SIN_GUIA_ISU', 3], [sinGuia.get('REM').problemas[0].codigo, log.posts.length]);
   const sinEquiv = await resolver(new Set(['REM']), { guiasIsu: new Map([['REM-N-S', { ...guiaIsu, medidas: [{ nombre: 'Contorno de pecho' }, { nombre: 'Largo total' }, { nombre: 'Ancho hombro' }] }]]) });
-  chk('medida sin equivalente: no crea nada', ['MEDIDA_SIN_EQUIVALENTE_ML', 3], [sinEquiv.get('REM').problemas[0].codigo, log.posts.length]);
+  chk('sin la medida que ML exige: no crea nada', ['MEDIDA_REQUERIDA_ML', 3], [sinEquiv.get('REM').problemas[0].codigo, log.posts.length]);
 
   tit('Control de igualdad contra la guía que tiene ML');
   charts.get('C1').rows[0].attributes.find((a) => a.id === 'GARMENT_CHEST_WIDTH_FROM').values[0] = { name: '52 cm', struct: { number: 52, unit: 'cm' } };

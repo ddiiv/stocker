@@ -431,6 +431,31 @@ const sinEspera = async () => {};
     chk('si ML no deja leer, esas quedan con el error y la pasada termina', ['error', 'error', true], [caida.MLA1.estado, caida.MLA2.estado, caida.MLA1.error.includes('403')]);
   }
 
+  tit('Packs: guía y fotos generales del padre');
+  {
+    const packs = new Map([['PK-M', 'A-R'], ['PK-L', 'Z-R']]);
+    const publicados = new Map([['PK-M', { mlItemId: 'MLA7' }], ['PK-L', { mlItemId: 'MLA8' }]]);
+    const porSku = new Map([['A-R', { urls: ['r1', 'r2', 'col', 'guia'], autos: 2 }], ['Z-R', { urls: ['z1'], autos: 0 }]]);
+    const { planes, omitidas } = s.planDeFotos({ publicados, porSku, packs });
+    chk('el pack lleva sólo las generales del padre', { sku: 'PK-M', urls: ['col', 'guia'], autos: 2, pack: true }, planes.get('MLA7'));
+    chk('padre sin generales: no se toca', ['MLA8'], omitidas.map((o) => o.itemId));
+    chk('la guía de isu del pack es la del padre', [{ nombre: 'Santino' }, null], [...s.guiasConPacks(new Map([['A-R', { nombre: 'Santino' }]]), packs).values()].slice(1));
+    let fotosMl = [{ id: 'p1' }, { id: 'p2' }];
+    const puts = [];
+    const http = { get: async () => ({ data: { max_pictures_per_item: 10 } }), put: async (url, body) => { puts.push(body); fotosMl = body.pictures.map((f, i) => ({ id: f.id || `nueva${i}` })); } };
+    const leerItems = async (ids) => ids.map((id) => ({ id, category_id: 'C1', pictures: fotosMl }));
+    const hechos = new Map();
+    const guardar = async (id, h) => hechos.set(id, h);
+    const solo = new Map([['MLA7', planes.get('MLA7')]]);
+    await s.aplicarFotos({ planes: solo, hechos, simular: false, headers: {}, http, esperar: sinEspera, leerItems, guardar });
+    chk('quedan sus fotos y al final colores y guía', [{ id: 'p1' }, { id: 'p2' }, { source: 'col' }, { source: 'guia' }], puts[0].pictures);
+    const otra = await s.aplicarFotos({ planes: solo, hechos, simular: false, headers: {}, http, esperar: sinEspera, leerItems, guardar });
+    chk('la segunda vez queda al día', ['al día', 1], [otra.MLA7.estado, puts.length]);
+    const cambio = new Map([['MLA7', { ...planes.get('MLA7'), urls: ['col2', 'guia'] }]]);
+    await s.aplicarFotos({ planes: cambio, hechos, simular: false, headers: {}, http, esperar: sinEspera, leerItems, guardar });
+    chk('si cambian, se reemplazan las nuestras y no se duplican', [{ id: 'p1' }, { id: 'p2' }, { source: 'col2' }, { source: 'guia' }], puts[1].pictures);
+  }
+
   console.log(`\nPasaron ${ok} de ${ok + ko}`);
   process.exit(ko ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

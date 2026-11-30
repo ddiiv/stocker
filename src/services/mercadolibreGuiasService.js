@@ -165,9 +165,8 @@ const valorDeLista = (attr, talle) => attr.values.find((v) => normalizarTalle(v.
 function armarGuia({ guiaIsu, dominio, specs, modelo }) {
   const problemas = [];
   const mapeo = (guiaIsu.medidas || []).map((m) => ({ isu: m.nombre, ml: medidaDeMl(m.nombre, specs.medidas) }));
-  for (const m of mapeo) {
-    if (!m.ml) problemas.push(problema('MEDIDA_SIN_EQUIVALENTE_ML', `La medida "${m.isu}" de la guía de isu no tiene equivalente en Mercado Libre para ${dominio}: corregila en isu para que use una medida de ML.`));
-  }
+  // Las que ML no acepta en este dominio quedan sólo para isu y el catálogo de WhatsApp (regla del dueño, 2026-11-30): no se mandan.
+  const soloIsu = mapeo.filter((m) => !m.ml).map((m) => m.isu);
   // Las que ML exige en cada fila (pantalones: ancho de cadera; remeras: ancho de pecho).
   for (const req of [...specs.medidas.values()].filter((m) => m.requerida)) {
     const i = mapeo.findIndex((m) => m.ml === req);
@@ -217,8 +216,9 @@ function armarGuia({ guiaIsu, dominio, specs, modelo }) {
   const filasPorTalle = Object.fromEntries(filas.map((f) => [normalizarTalle(f.talle), { attributes: f.atributos }]));
   const hash = crypto.createHash('sha1').update(JSON.stringify({
     dominio, genero: sinTildes(genero?.value_name), marca: sinTildes(deGuia.find((a) => a.id === 'BRAND')?.value_name),
-    talles: filas.map((f) => normalizarTalle(f.talle)), medidas: mapeo.map((m) => m.ml?.id ?? null),
-    valores: (guiaIsu.filas || []).map((f) => f.valores),
+    // Sólo lo que va a ML: cambiar una medida que queda en isu no hace otra guía.
+    talles: filas.map((f) => normalizarTalle(f.talle)), medidas: mapeo.filter((m) => m.ml).map((m) => m.ml.id),
+    valores: (guiaIsu.filas || []).map((f) => (f.valores || []).filter((_, i) => mapeo[i]?.ml)),
   })).digest('hex');
   const limpio = sinTildes(guiaIsu.nombre).replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase();
   // Tope de ML: 60 caracteres. "ISU " + nombre + " " + 6 del hash.
@@ -231,7 +231,7 @@ function armarGuia({ guiaIsu, dominio, specs, modelo }) {
     attributes: deGuia.map((a) => ({ id: a.id, values: [a.value_id ? { id: String(a.value_id), name: a.value_name } : { name: a.value_name }] })),
     rows: filas.map((f) => ({ attributes: f.atributos })),
   };
-  return { problemas, hash, nombre, prefijo, genero: genero?.value_name ?? null, esperado, nombresMedida, payload, filasPorTalle, talles: filas.map((f) => f.talle) };
+  return { problemas, soloIsu, hash, nombre, prefijo, genero: genero?.value_name ?? null, esperado, nombresMedida, payload, filasPorTalle, talles: filas.map((f) => f.talle) };
 }
 
 // ── La guía que tiene ML ──────────────────────────────────────────
