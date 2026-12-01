@@ -456,6 +456,17 @@ const sinEspera = async () => {};
     chk('si cambian, se reemplazan las nuestras y no se duplican', [{ id: 'p1' }, { id: 'p2' }, { source: 'col2' }, { source: 'guia' }], puts[1].pictures);
   }
 
+  tit('Errores de ML y publicaciones cerradas');
+  {
+    const err = (data) => Object.assign(new Error('x'), { response: { status: 400, data } });
+    chk('las causas de la guía (causes) se muestran', 'ML 400: Chart validation errors found | E1: falta X', s.textoDeError(err({ message: 'Chart validation errors found', causes: [{ code: 'E1', message: 'falta X' }] })));
+    chk('sin causas conocidas va el cuerpo', true, s.textoDeError(err({ message: 'Chart validation errors found', detalle: { a: 1 } })).includes('"detalle"'));
+    const planes = new Map([['MLA9', { sku: 'X', urls: ['a'], autos: 0 }]]);
+    const r = await s.aplicarFotos({ planes, hechos: new Map(), simular: false, headers: {}, http: { get: async () => ({ data: {} }), put: async () => { throw new Error('no debía'); } }, esperar: sinEspera,
+      leerItems: async (ids) => ids.map((id) => ({ id, status: 'closed', category_id: 'C', pictures: [] })) });
+    chk('una cerrada no se toca', 'cerrada', r.MLA9.estado);
+  }
+
   console.log(`\nPasaron ${ok} de ${ok + ko}`);
   process.exit(ko ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

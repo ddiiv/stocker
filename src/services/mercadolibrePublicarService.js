@@ -282,8 +282,12 @@ const { normalizarTalle, leerGuia } = guiasMl;
 function textoDeError(err) {
   const d = err.response?.data;
   if (!d) return err.message;
-  const causas = (d.cause || []).map((c) => (c?.message || c?.code || JSON.stringify(c)));
+  // Las guías de talles traen el detalle en `causes` o `errors`, no en `cause`.
+  const lista = [d.cause, d.causes, d.errors].find((x) => Array.isArray(x) && x.length) || [];
+  const causas = lista.map((c) => (typeof c === 'string' ? c : [c?.code, c?.message].filter(Boolean).join(': ') || JSON.stringify(c)));
   const cabeza = d.message || d.error || err.message;
+  // Sin causas reconocibles va el cuerpo entero, recortado: sin el detalle no se sabe qué corregir.
+  if (!causas.length && typeof d === 'object') causas.push(JSON.stringify(d).slice(0, 600));
   return `ML ${err.response.status}: ${[cabeza, ...causas].filter(Boolean).join(' | ')}`;
 }
 
@@ -1235,6 +1239,7 @@ async function aplicarFotos({ planes, hechos, simular, headers, http = ml.httpML
       n += 1;
       onProgreso({ total: ids.length, hechos: n });
       if (!item) { porItem[itemId] = { sku: plan.sku, estado: 'error', error: fallo }; continue; }
+      if (item.status === 'closed') { porItem[itemId] = { sku: plan.sku, estado: 'cerrada' }; continue; } // ML no deja modificarla
       if (!maxDe.has(item.category_id)) {
         let max = TOPE_FOTOS_DEFECTO;
         try {
@@ -1307,8 +1312,11 @@ async function sincronizarFotos(businessId, { simular = true, onProgreso, http, 
     if (!nueva) await fila.update({ hash });
   };
   const porItem = await aplicarFotos({ planes, hechos, simular, headers, http, esperar, guardar, onProgreso });
+  for (const [itemId, r] of Object.entries(porItem)) {
+    if (r.estado === 'cerrada') { omitidas.push({ sku: r.sku, itemId, motivo: 'Publicación cerrada en Mercado Libre: no se puede modificar.' }); delete porItem[itemId]; }
+  }
   const n = (e) => Object.values(porItem).filter((r) => r.estado === e).length;
-  return { simular, publicaciones: planes.size, alDia: n('al día'), cambiarian: n('cambiaría'), actualizadas: n('actualizada'), conError: n('error'), omitidas, porItem };
+  return { simular, publicaciones: Object.keys(porItem).length, alDia: n('al día'), cambiarian: n('cambiaría'), actualizadas: n('actualizada'), conError: n('error'), omitidas, porItem };
 }
 
 
@@ -1392,6 +1400,7 @@ async function asignarGuiasPublicadas(businessId, { simular = true, onProgreso =
       hechos += 1;
       onProgreso({ total, hechos });
       const it = leidos.get(itemId);
+      if (it?.status === 'closed') { omitidas.push({ sku, itemId, motivo: 'Publicación cerrada en Mercado Libre: no se puede modificar.' }); continue; }
       const plan = guiaDeItem(it, g);
       const base = { sku, producto: ag, talle: valor(it, 'SIZE') };
       const { cambios, detalle } = plan;
@@ -1406,7 +1415,7 @@ async function asignarGuiasPublicadas(businessId, { simular = true, onProgreso =
   }
   cache.delete(`publicados:${businessId}`);
   const n = (e) => Object.values(porItem).filter((r) => r.estado === e).length;
-  return { simular, publicaciones: total, alDia: n('al día'), cambiarian: n('cambiaría'), actualizadas: n('actualizada'), sinFila: n('sin fila'), conError: n('error'), omitidas, guias, porItem };
+  return { simular, publicaciones: Object.keys(porItem).length, alDia: n('al día'), cambiarian: n('cambiaría'), actualizadas: n('actualizada'), sinFila: n('sin fila'), conError: n('error'), omitidas, guias, porItem };
 }
 
 module.exports = {
