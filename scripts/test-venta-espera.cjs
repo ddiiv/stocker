@@ -310,6 +310,29 @@ function sesion() {
     chk('V1 salió', [[9, 0], [9, 0]], await estado());
     chk('la transferencia no entra al cajón', 0, await efectivoVentas());
 
+    tit('17b. COBRADA EN EFECTIVO Y CAMBIADA A TRANSFERENCIA: LA CAJA NO QUEDA CON DIFERENCIA');
+    const turnoAntes = (await a('GET', '/api/cash/turno-actual')).json?.desglose;
+    const s17 = guardar(await a('POST', '/api/sales', {
+      tipo: 'venta', estado: 'pagado', items: [it(V2, 1)], pagos: [{ paymentMethodId: efectivo.id, monto: 500 }],
+    }));
+    chk('cobrada en efectivo', 201, s17.status);
+    chk('el cajón espera 500 más', Number(turnoAntes?.montoEsperado) + 500, Number((await a('GET', '/api/cash/turno-actual')).json?.desglose?.montoEsperado));
+    const p17b = await a('PUT', `/api/sales/${s17.json?.numero}`, {
+      items: [it(V2, 1)], version: s17.json?.updatedAt,
+      cobrar: { pagos: [{ paymentMethodId: transfer.id, monto: 500 }] },
+    });
+    const v17 = p17b.status === 409 ? null : p17b;
+    const p17c = v17 || await a('PUT', `/api/sales/${s17.json?.numero}`, {
+      items: [it(V2, 1)], version: (await a('GET', `/api/sales/${s17.json?.numero}`)).json?.version,
+      cobrar: { pagos: [{ paymentMethodId: transfer.id, monto: 500 }] },
+    });
+    chk('se cambió a transferencia', [200, 1, 'QA Transferencia'], [p17c.status, p17c.json?.pagos?.length, p17c.json?.pagos?.[0]?.nombre]);
+    const turnoDespues = (await a('GET', '/api/cash/turno-actual')).json?.desglose;
+    chk('el efectivo esperado vuelve a lo de antes: ni sobra ni falta', [Number(turnoAntes?.montoEsperado), Number(turnoAntes?.efectivoVentas)],
+      [Number(turnoDespues?.montoEsperado), Number(turnoDespues?.efectivoVentas)]);
+    chk('la venta sigue en el mismo turno (no cambia cuándo se cobró)', s17.json?.cobradoEn, p17c.json?.cobradoEn);
+    await a('POST', `/api/sales/${s17.json?.numero}/anular`, { motivo: 'QA' });
+
     // ─────────────────────────────────────────────────────────────
     tit('18. CON FACTURA NO SE EDITA');
     const s3 = guardar(await a('POST', '/api/sales', {
@@ -380,6 +403,8 @@ function sesion() {
     chk('el stock sigue cuadrado', [[8, 0], [7, 0]], await estado());
 
     // ─────────────────────────────────────────────────────────────
+    // La prueba dispara más rápido que un cajero: sin la pausa la frena el limitador de ráfagas (60 cada 2 s).
+    await new Promise((r) => setTimeout(r, 2500));
     tit('22. LISTADOS');
     const cot = guardar(await dueno('POST', '/api/sales', { tipo: 'cotizacion', locationId: L1.id, items: [it(V1, 1)] }));
     cotizacionId = cot.json?.id;
