@@ -187,6 +187,8 @@ async function mover({
   transaction: t,
   permitirNegativo = false,
   registrarMovimiento = true,
+  // Venta en el local: puede llevarse una unidad apartada para otro canal (ver más abajo).
+  sobreReservado = false,
 }) {
   if (delta === null && fijar === null) throw new Error('mover() necesita delta o fijar.');
 
@@ -293,10 +295,16 @@ async function mover({
      * es exactamente el problema que la reserva vino a resolver, mudado de
      * lugar.
      */
+    /*
+     * Salvo en el mostrador: ahí la prenda está en la mano del cliente y frenar
+     * el cobro es perder la venta (lo pidió el dueño). Se exige que esté en el
+     * estante; lo apartado queda debiendo una unidad y quien vende recibe el
+     * aviso de a quién (ver saleStockService.quienesApartan).
+     */
     const [filasTocadas] = await VariantStock.update(
       { stock: literal(`stock - ${pide}`) },
       {
-        where: { id: fila.id, [Op.and]: [literal(`stock - reservado >= ${pide}`)] },
+        where: { id: fila.id, [Op.and]: [literal(sobreReservado ? `stock >= ${pide}` : `stock - reservado >= ${pide}`)] },
         transaction: t,
       },
     );

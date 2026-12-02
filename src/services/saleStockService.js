@@ -1,4 +1,6 @@
-const { SaleItem, ProductVariant, Product } = require('../models');
+const { Op } = require('sequelize');
+const { SaleItem, ProductVariant, Product, Sale, VariantStock, PedidoPlataforma, PedidoPlataformaItem } = require('../models');
+const { partesDeItem } = require('../utils/repartoItem');
 const stockService = require('./stockService');
 const packService = require('./packService');
 const { log } = require('../utils/logger');
@@ -351,14 +353,17 @@ async function descontarStockVenta(sale, t, { employeeId = null, motivo = null, 
         employeeId,
         saleItemId: o.item.id,
         transaction: t,
+        sobreReservado: true,
       });
     }
   }
 
   await sale.update({ stockDescontado: true }, { transaction: t });
+  const avisos = await avisosDeReserva(lineas, local, sale, t);
 
   return {
     descontado: true,
+    avisos,
     altas: faltantes.map((l) => ({
       sku: l.variant.sku,
       productVariantId: l.variant.id,
@@ -382,6 +387,59 @@ async function descontarStockVenta(sale, t, { employeeId = null, motivo = null, 
  *
  * @returns {Promise<{altas: Array}>}
  */
+/*
+ * Quién tiene apartada una variante en un local: ventas en espera y pedidos
+ * online sin despachar. Es lo que hace accionable el aviso: sin el número, la
+ * cajera no sabe qué pedido va a quedar sin su prenda.
+ */
+async function quienesApartan(variantId, locationId, businessId, t, { exceptoSaleId = null } = {}) {
+  const ventas = await Sale.findAll({
+    where: {
+      businessId, locationId, enEspera: true, estado: 'pendiente',
+      reservaStock: { [Op.like]: `%"${Number(variantId)}":%` },
+      ...(exceptoSaleId ? { id: { [Op.ne]: exceptoSaleId } } : {}),
+    },
+    attributes: ['numero'], transaction: t,
+  });
+  const items = await PedidoPlataformaItem.findAll({
+    where: { productVariantId: variantId },
+    include: [{
+      model: PedidoPlataforma, as: 'pedido', required: true, attributes: ['plataforma', 'pedidoExterno', 'estadoEnvio'],
+      where: { businessId, estado: ['aceptado', 'parcial'] },
+    }],
+    transaction: t,
+  });
+  const pedidos = items
+    .filter((i) => i.pedido.estadoEnvio !== 'despachado' && partesDeItem(i).some((p) => p.locationId === Number(locationId)))
+    .map((i) => `pedido ${i.pedido.plataforma === 'mercadolibre' ? 'de Mercado Libre' : i.pedido.plataforma === 'tienda' ? 'de la tienda' : i.pedido.plataforma} ${i.pedido.pedidoExterno}`);
+  return [...ventas.map((v) => `venta en espera ${v.numero}`), ...new Set(pedidos)];
+}
+
+/*
+ * Los avisos para quien vendió o apartó: qué prendas quedaron debiéndole una
+ * unidad a otra venta o pedido. Sólo nombra las que de verdad quedaron cortas
+ * (apartado > estante). Nunca frena: si algo falla acá, se loguea y sigue.
+ */
+async function avisosDeReserva(lineas, local, sale, t, { apartando = false } = {}) {
+  const avisos = [];
+  try {
+    for (const l of lineas) {
+      const fila = await VariantStock.findOne({ where: { productVariantId: l.variant.id, locationId: local }, transaction: t });
+      const hay = Number(fila?.stock) || 0;
+      const libre = hay - (Number(fila?.reservado) || 0); // sin recortar: negativo es lo que quedó debiendo
+      if (!apartando && libre >= 0) continue;
+      const quienes = await quienesApartan(l.variant.id, local, sale.businessId, t, { exceptoSaleId: sale.id });
+      const para = quienes.length ? quienes.join(', ') : 'otra venta o pedido';
+      avisos.push(apartando
+        ? `${l.variant.sku}: no quedaba libre para apartarlo (lo tiene ${para}). Al cobrar sale igual del estante.`
+        : `${l.variant.sku}: era la unidad apartada para ${para}. Quedan ${hay} en el local y ${hay - libre} apartadas: a esa venta o pedido le va a faltar la prenda.`);
+    }
+  } catch (e) {
+    log.warn('stock', 'no se pudo armar el aviso de reservas', { venta: sale.numero, motivo: e.message?.slice(0, 200) });
+  }
+  return avisos;
+}
+
 async function reservarStockVenta(sale, t, { employeeId = null, confirmarAltaStock = false } = {}) {
   if (sale.reservaStock) {
     throw new Error(`La venta ${sale.numero} ya tiene mercadería apartada: hay que soltarla antes de volver a apartar.`);
@@ -390,25 +448,29 @@ async function reservarStockVenta(sale, t, { employeeId = null, confirmarAltaSto
   const { lineas, faltantes, local } = await prepararSalida(sale, t, { employeeId, confirmarAltaStock, verbo: 'apartar' });
 
   const mapa = {};
+  const sinApartar = [];
   // En orden de id para que dos cajas apartando lo mismo no se esperen en cruz.
   for (const l of [...lineas].sort((a, b) => a.variant.id - b.variant.id)) {
-    const ok = await stockService.reservar(l.variant.id, local, sale.businessId, l.pide, t);
-    if (!ok) {
-      const nombreLocal = local ? await nombreDeLocal(local, t) : 'este local';
-      const hay = await stockService.stockEn(l.variant.id, local, t);
-      const apartadas = hay - await stockService.disponibleEn(l.variant.id, local, t);
-      throw Object.assign(
-        new Error(`No alcanza para apartar ${l.variant.sku} en ${nombreLocal}: hay ${hay} y `
-          + `${apartadas} ya están apartadas para pedidos online o ventas en espera.`),
-        { status: 409, detalles: { codigo: 'STOCK_APARTADO', sku: l.variant.sku, productVariantId: l.variant.id, hay, apartadas, pide: l.pide, local: nombreLocal } },
-      );
+    /*
+     * Se aparta lo que esté libre, sin frenar: dejar en espera es para no
+     * perder al cliente de atrás. Lo que no se pudo apartar se avisa y, al
+     * cobrar, sale igual del estante (descontarStockVenta no se frena por
+     * reservas). La foto guarda lo apartado de verdad, que es lo que se suelta.
+     */
+    const libre = Math.max(0, await stockService.disponibleEn(l.variant.id, local, t));
+    const aparta = Math.min(l.pide, libre);
+    if (aparta > 0 && !await stockService.reservar(l.variant.id, local, sale.businessId, aparta, t)) {
+      throw new Error(`No se pudo apartar ${l.variant.sku}: cambió el stock mientras se apartaba.`);
     }
-    mapa[l.variant.id] = l.pide;
+    if (aparta > 0) mapa[l.variant.id] = aparta;
+    if (aparta < l.pide) sinApartar.push(l);
   }
 
   await sale.update({ reservaStock: JSON.stringify(mapa) }, { transaction: t });
+  const avisos = await avisosDeReserva(sinApartar, local, sale, t, { apartando: true });
 
   return {
+    avisos,
     altas: faltantes.map((l) => ({
       sku: l.variant.sku,
       productVariantId: l.variant.id,
@@ -546,6 +608,7 @@ async function nombreDeLocal(locationId, t) {
 }
 
 module.exports = {
+  quienesApartan,
   descontarStockVenta, devolverStockVenta, reservarStockVenta, liberarReservaVenta,
   trabarVariantes, requerimientos, MINIMO,
 };

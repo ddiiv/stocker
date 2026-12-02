@@ -217,11 +217,25 @@ function sesion() {
     chk('V2 con el alta apartada entera, V1 suelta lo de E1', [[10, 3], [9, 9]], await estado());
 
     // ─────────────────────────────────────────────────────────────
-    tit('10. NO SE PUEDE APARTAR LO QUE YA ESTÁ APARTADO');
+    tit('10. EN EL LOCAL NUNCA SE FRENA: SE APARTA LO LIBRE Y SE AVISA');
     const r10 = await a('POST', '/api/sales', { tipo: 'venta', enEspera: true, items: [it(V1, 8)] });
-    chk('409', 409, r10.status);
-    chk('STOCK_APARTADO', 'STOCK_APARTADO', r10.json?.codigo);
-    chk('nada cambió', [[10, 3], [9, 9]], await estado());
+    guardar(r10);
+    chk('201', 201, r10.status);
+    chk('aparta las 7 libres de V1', [[10, 10], [9, 9]], await estado());
+    chk('avisa que una no se pudo apartar', true, /V1|no quedaba libre/.test((r10.json?.avisosStock || []).join(' ')));
+    await a('POST', `/api/sales/${r10.json?.numero}/anular`, { motivo: 'QA' });
+    chk('anularla suelta sólo lo que apartó', [[10, 3], [9, 9]], await estado());
+
+    tit('10b. VENDER LA ÚLTIMA UNIDAD APARTADA POR OTRA VENTA: SE COBRA Y SE AVISA A QUIÉN');
+    const r10b = await a('POST', '/api/sales', {
+      tipo: 'venta', estado: 'pagado', items: [it(V2, 1)], pagos: [{ paymentMethodId: efectivo.id, monto: 500 }],
+    });
+    guardar(r10b);
+    chk('201, no se frena', 201, r10b.status);
+    chk('el aviso nombra la venta en espera', true, (r10b.json?.avisosStock || []).some((x) => x.includes(E1.numero)));
+    chk('el estante baja; lo apartado de E1 queda debiendo uno', [[10, 3], [8, 9]], await estado());
+    await a('POST', `/api/sales/${r10b.json?.numero}/anular`, { motivo: 'QA' });
+    chk('anularla devuelve la unidad', [[10, 3], [9, 9]], await estado());
 
     // ─────────────────────────────────────────────────────────────
     tit('11. CERRAR LA CAJA CON VENTAS EN ESPERA');

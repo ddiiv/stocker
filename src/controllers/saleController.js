@@ -1071,6 +1071,7 @@ const createSale = async (req, res, next) => {
       * transacción, o queda el alta Y la venta, o no queda ninguna de las dos.
       */
     let altas = [];
+    let avisosStock = [];
     if (sacaMercaderia) {
       const r = await descontarStockVenta(sale, t, {
         employeeId,
@@ -1078,10 +1079,12 @@ const createSale = async (req, res, next) => {
         confirmarAltaStock,
       });
       altas = r.altas || [];
+      avisosStock = r.avisos || [];
     } else if (enEsperaPedida) {
       // Apartada, no descontada: sale del estante recién al cobrarla.
       const r = await reservarStockVenta(sale, t, { employeeId, confirmarAltaStock });
       altas = r.altas || [];
+      avisosStock = r.avisos || [];
     }
 
     await t.commit();
@@ -1110,6 +1113,7 @@ const createSale = async (req, res, next) => {
      */
     res.status(201).json({
       ...full.toJSON(),
+      ...(avisosStock.length ? { avisosStock } : {}),
       ...(altas.length ? {
         altaStock: {
           codigo: 'STOCK_DADO_DE_ALTA',
@@ -1216,7 +1220,7 @@ const cobrarSale = async (req, res, next) => {
      * esto la venta quedaría cobrada a medias, sin forma de destrabarla desde
      * la pantalla.
      */
-    await descontarStockVenta(sale, t, {
+    const { avisos: avisosStock = [] } = await descontarStockVenta(sale, t, {
       employeeId: req.auth.employeeId || null,
       motivo: `Cobro venta ${sale.numero}`,
       confirmarAltaStock: req.body?.confirmarAltaStock === true,
@@ -1248,7 +1252,7 @@ const cobrarSale = async (req, res, next) => {
       ],
     });
     notifySaleAsync(sale.id, req.auth.businessId);
-    res.json(full);
+    res.json(avisosStock.length ? { ...(full.toJSON ? full.toJSON() : full), avisosStock } : full);
   } catch (error) {
     /*
      * El rollback no puede tumbar el servidor.
@@ -1562,12 +1566,13 @@ const editarSale = async (req, res, next) => {
     }, { transaction: t });
 
     let altas = [];
+    let avisosStock = [];
     if (quedaCobrada || yaSalio) {
-      ({ altas } = await descontarStockVenta(sale, t, {
+      ({ altas, avisos: avisosStock = [] } = await descontarStockVenta(sale, t, {
         employeeId: editor, motivo: eraCobrada || yaSalio ? motivoStock : `Cobro venta ${sale.numero}`, confirmarAltaStock,
       }));
     } else if (quedaEnEspera) {
-      ({ altas } = await reservarStockVenta(sale, t, { employeeId: editor, confirmarAltaStock }));
+      ({ altas, avisos: avisosStock = [] } = await reservarStockVenta(sale, t, { employeeId: editor, confirmarAltaStock }));
     }
 
     await t.commit();
@@ -1577,6 +1582,7 @@ const editarSale = async (req, res, next) => {
     const full = await detalleDeVenta({ id: sale.id }, req.auth);
     res.json({
       ...full,
+      ...(avisosStock.length ? { avisosStock } : {}),
       ...(altas?.length ? {
         altaStock: {
           codigo: 'STOCK_DADO_DE_ALTA',
