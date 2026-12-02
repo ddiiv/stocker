@@ -238,6 +238,13 @@ function sesion() {
     chk('anularla devuelve la unidad', [[10, 3], [9, 9]], await estado());
 
     // ─────────────────────────────────────────────────────────────
+    tit('10c. CARGA EN LOTE: UNA VENTA GRANDE SE ABRE EN UN SOLO PEDIDO');
+    const lote = await a('POST', '/api/products/scan/lote', { ids: [...Array(119).fill(V1.id), V2.id], locationId: L1.id });
+    chk('200', 200, lote.status);
+    chk('una fila por prenda, con el stock del local', [2, [10, 9]], [lote.json?.data?.length, [V1, V2].map((v) => lote.json?.data?.find((x) => x.id === v.id)?.enLocal)]);
+    const ajena = await a('POST', '/api/products/scan/lote', { ids: [999999999] });
+    chk('un id que no es del negocio no vuelve', [], ajena.json?.data);
+
     tit('11. CERRAR LA CAJA CON VENTAS EN ESPERA');
     const c11 = await a('POST', '/api/cash/cerrar', { montoDeclarado: 1000 });
     chk('409', 409, c11.status);

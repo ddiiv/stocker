@@ -597,6 +597,32 @@ async function buscarPorCodigo(codigo, businessId, transaction = null) {
 // ── GET /api/products/scan/:codigo ───────────────────────────────
 // Identifica un producto a partir del código escaneado. Lo usa el punto de
 // venta para ir sumando ítems al carrito.
+/*
+ * Lo que el punto de venta necesita de una prenda: el mismo formato para el
+ * escaneo de a una y para la carga en lote (editar una venta, restaurar el
+ * carrito, cambiar de local).
+ */
+function filaDeEscaneo(variant, enLocal) {
+  return {
+      id: variant.id,
+      sku: variant.sku,
+      codigoBarras: variant.codigoBarras,
+      titulo: variant.producto.titulo,
+      skuAgrupador: variant.producto.skuAgrupador,
+      // Lo mira el punto de venta para mostrar el cartel de feria y para no
+      // pedir talle ni color, que estos productos no tienen.
+      esFeria: Boolean(variant.producto.esFeria),
+      variante1Nombre: variant.variante1Nombre,
+      variante1Valor:  variant.variante1Valor,
+      variante2Nombre: variant.variante2Nombre,
+      variante2Valor:  variant.variante2Valor,
+      stock: variant.stock,
+      enLocal,
+      // Los de la variante si los tiene; si no, los del producto.
+      ...precioService.resumenDe(variant),
+    };
+}
+
 const scanLookup = async (req, res, next) => {
   try {
     const variant = await buscarPorCodigo(req.params.codigo, req.auth.businessId);
@@ -622,23 +648,36 @@ const scanLookup = async (req, res, next) => {
     const enLocal = locationId && !esFeria
       ? await stockService.stockEn(variant.id, locationId)
       : null;
+    res.json(filaDeEscaneo(variant, enLocal));
+  } catch (error) { next(error); }
+};
+
+/*
+ * POST /api/products/scan/lote  { ids: [variantId], locationId }
+ *
+ * Muchas prendas en UN pedido. El punto de venta las pedía de a una y todas
+ * juntas: una venta de 100 prendas eran 100 pedidos en un segundo, el freno de
+ * ráfagas (60 cada 2 s) cortaba algunos y retomar la venta fallaba con un SKU
+ * distinto en cada recarga. Trae también las dadas de baja: una venta vieja se
+ * tiene que poder abrir igual.
+ */
+const scanLote = async (req, res, next) => {
+  try {
+    const ids = [...new Set((Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    if (!ids.length) return res.json({ data: [] });
+    if (ids.length > 1000) return res.status(400).json({ message: 'Como mucho 1000 prendas por pedido.' });
+    const variantes = await ProductVariant.findAll({
+      where: { id: ids },
+      include: [{ model: Product, as: 'producto', required: true, where: { businessId: req.auth.businessId } }],
+    });
+    const locationId = Number(req.body?.locationId) || null;
+    const enLocal = new Map();
+    if (locationId) {
+      const filas = await VariantStock.findAll({ where: { productVariantId: variantes.map((v) => v.id), locationId }, attributes: ['productVariantId', 'stock'] });
+      for (const f of filas) enLocal.set(f.productVariantId, Number(f.stock) || 0);
+    }
     res.json({
-      id: variant.id,
-      sku: variant.sku,
-      codigoBarras: variant.codigoBarras,
-      titulo: variant.producto.titulo,
-      skuAgrupador: variant.producto.skuAgrupador,
-      // Lo mira el punto de venta para mostrar el cartel de feria y para no
-      // pedir talle ni color, que estos productos no tienen.
-      esFeria,
-      variante1Nombre: variant.variante1Nombre,
-      variante1Valor:  variant.variante1Valor,
-      variante2Nombre: variant.variante2Nombre,
-      variante2Valor:  variant.variante2Valor,
-      stock: variant.stock,
-      enLocal,
-      // Los de la variante si los tiene; si no, los del producto.
-      ...precioService.resumenDe(variant),
+      data: variantes.map((v) => filaDeEscaneo(v, locationId && !v.producto.esFeria ? (enLocal.get(v.id) || 0) : null)),
     });
   } catch (error) { next(error); }
 };
@@ -2491,4 +2530,4 @@ const stockARegularizar = async (req, res, next) => {
   } catch (error) { next(error); }
 };
 
-module.exports = { ajustesEtiquetas, cambiarAjustesEtiquetas, getProducts, buscarVariantes, stockARegularizar, agregarVariantesMasivo, getProductPadreBySkuVariante, getProduct, createProduct, updateProduct, deleteProduct, addVariant, updateVariant, deleteVariant, adjustStock, getVariantMovements, getStockMovements, getStockPorLocal, getProductosPorLocal, getVariantesPorLocal, transferirStock, getIngresosDelDia, ajusteMasivo, preciosMasivo, preciosPorcentaje, preciosHistorial, preciosHistorialDetalle, generarEtiquetasPdf, exportProducts, exportCatalogo, importProducts, scanLookup, scanAdjustStock };
+module.exports = { ajustesEtiquetas, cambiarAjustesEtiquetas, getProducts, buscarVariantes, stockARegularizar, agregarVariantesMasivo, getProductPadreBySkuVariante, getProduct, createProduct, updateProduct, deleteProduct, addVariant, updateVariant, deleteVariant, adjustStock, getVariantMovements, getStockMovements, getStockPorLocal, getProductosPorLocal, getVariantesPorLocal, transferirStock, getIngresosDelDia, scanLote, ajusteMasivo, preciosMasivo, preciosPorcentaje, preciosHistorial, preciosHistorialDetalle, generarEtiquetasPdf, exportProducts, exportCatalogo, importProducts, scanLookup, scanAdjustStock };

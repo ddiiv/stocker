@@ -664,6 +664,7 @@ r.get   ('/products/precios-historial/:id',                requireAuth, requireP
 // de stock, y es sólo consulta.
 r.get   ('/products/buscar-variantes',                    requireAuth, requireAnyPermission(['stock','ventas'],'ver'), productCtrl.buscarVariantes);
 // Escaneo con lector de barras — antes de /products/:id para que no lo capture
+r.post  ('/products/scan/lote',                          requireAuth, requireAnyPermission(['stock','ventas'],'ver'), productCtrl.scanLote);
 r.get   ('/products/scan/:codigo',                        requireAuth, requirePermission('stock','ver'),    productCtrl.scanLookup);
 r.post  ('/products/scan/stock',                          requireAuth, requirePermission('stock','editar'), productCtrl.scanAdjustStock);
 r.get   ('/products/:id',                                 requireAuth, requirePermission('stock','ver'),    productCtrl.getProduct);
