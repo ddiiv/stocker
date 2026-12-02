@@ -1,6 +1,7 @@
 const { SaleItem, ProductVariant, Product } = require('../models');
 const stockService = require('./stockService');
 const packService = require('./packService');
+const { log } = require('../utils/logger');
 
 /*
  * Salida de mercadería de una venta.
@@ -122,16 +123,8 @@ async function requerimientos(items, t, { trabar = false } = {}) {
   }
 
   // Ahora sí: trabadas en orden de id, el mismo para todas las ventas.
-  // NO KEY UPDATE y no UPDATE: el ítem de la venta ya tomó KEY SHARE sobre la variante
-  // (su clave foránea), y FOR UPDATE choca con eso → deadlock entre dos cajas (40P01).
-  const ids = [...new Set(pedidos.map((p) => p.variantId))].sort((a, b) => a - b);
-  const porId = new Map();
-  for (const id of ids) {
-    const v = await ProductVariant.findByPk(id, {
-      transaction: t, ...(trabar ? { lock: t.LOCK.NO_KEY_UPDATE } : {}),
-    });
-    if (v) porId.set(id, v);
-  }
+  const ids = [...new Set(pedidos.map((p) => p.variantId))];
+  const porId = await trabarVariantes(ids, t, trabar);
 
   const mapa = new Map();
   for (const p of pedidos) {
@@ -145,19 +138,39 @@ async function requerimientos(items, t, { trabar = false } = {}) {
   return mapa;
 }
 
-/**
- * Descuenta el stock de la venta si todavía no salió.
+/*
+ * Las variantes, en orden de id y (si se pide) trabadas.
  *
- * @param {object}  sale
- * @param {object}  t                       transacción en curso (obligatoria en la práctica)
- * @param {number}  [opts.employeeId]
- * @param {string}  [opts.motivo]
- * @param {boolean} [opts.confirmarAltaStock] la persona ya confirmó dar de alta lo que falta
- * @returns {Promise<{descontado: boolean, altas: Array}>}
+ * NO KEY UPDATE y no UPDATE: el ítem de la venta ya tomó KEY SHARE sobre la variante
+ * (su clave foránea), y FOR UPDATE choca con eso → deadlock entre dos cajas (40P01).
+ * Se exporta porque editar una venta tiene que trabar de una vez las variantes
+ * de lo viejo y de lo nuevo, antes de tocar `variant_stocks`: todas las ventas
+ * traban `product_variants` primero, y esa es la única forma de no cruzarse.
  */
-async function descontarStockVenta(sale, t, { employeeId = null, motivo = null, confirmarAltaStock = false } = {}) {
-  if (sale.stockDescontado) return { descontado: false, altas: [] };
+async function trabarVariantes(ids, t, trabar = true) {
+  const porId = new Map();
+  for (const id of [...new Set(ids)].sort((a, b) => a - b)) {
+    const v = await ProductVariant.findByPk(id, {
+      transaction: t, ...(trabar ? { lock: t.LOCK.NO_KEY_UPDATE } : {}),
+    });
+    if (v) porId.set(id, v);
+  }
+  return porId;
+}
 
+/*
+ * Todo lo que hay que mirar antes de sacar o apartar mercadería de una venta:
+ * la política del negocio, el local, las variantes trabadas, el faltante contra
+ * el estante y, si lo confirmaron, el alta de la diferencia.
+ *
+ * Lo comparten el descuento (`descontarStockVenta`) y el apartado de una venta
+ * en espera (`reservarStockVenta`): la regla de qué pasa cuando falta stock
+ * tiene que ser la misma en los dos, y por eso vive en un solo lugar.
+ *
+ * @returns {Promise<{lineas: Array, faltantes: Array, local: number}>}
+ */
+async function prepararSalida(sale, t, { employeeId = null, confirmarAltaStock = false, verbo = 'vender' } = {}) {
+  const apartando = verbo === 'apartar';
   /*
    * Qué hace el negocio cuando falta stock: se puede dar de alta con
    * confirmación (por defecto) o no se vende. Se lee una vez, no por línea.
@@ -272,7 +285,9 @@ async function descontarStockVenta(sale, t, { employeeId = null, motivo = null, 
          * permite, más adelante, preguntarse por qué un producto se declara
          * a mano todas las semanas.
          */
-        motivo: `Alta confirmada al vender ${sale.numero}: había ${l.disponible} y se vendieron ${l.pide}`.slice(0, 255),
+        motivo: (apartando
+          ? `Alta confirmada al apartar ${sale.numero}: había ${l.disponible} y se apartaron ${l.pide}`
+          : `Alta confirmada al vender ${sale.numero}: había ${l.disponible} y se vendieron ${l.pide}`).slice(0, 255),
         employeeId,
         saleItemId: l.origenes[0].item.id,
         transaction: t,
@@ -289,6 +304,24 @@ async function descontarStockVenta(sale, t, { employeeId = null, motivo = null, 
       l.agregadas = l.falta;
     }
   }
+
+  return { lineas, faltantes, local };
+}
+
+/**
+ * Descuenta el stock de la venta si todavía no salió.
+ *
+ * @param {object}  sale
+ * @param {object}  t                       transacción en curso (obligatoria en la práctica)
+ * @param {number}  [opts.employeeId]
+ * @param {string}  [opts.motivo]
+ * @param {boolean} [opts.confirmarAltaStock] la persona ya confirmó dar de alta lo que falta
+ * @returns {Promise<{descontado: boolean, altas: Array}>}
+ */
+async function descontarStockVenta(sale, t, { employeeId = null, motivo = null, confirmarAltaStock = false } = {}) {
+  if (sale.stockDescontado) return { descontado: false, altas: [] };
+
+  const { lineas, faltantes, local } = await prepararSalida(sale, t, { employeeId, confirmarAltaStock });
 
   /*
    * ── Segunda vuelta: escribir ─────────────────────────────────────
@@ -332,6 +365,81 @@ async function descontarStockVenta(sale, t, { employeeId = null, motivo = null, 
       unidades: l.agregadas || 0,
     })),
   };
+}
+
+/**
+ * Aparta la mercadería de una venta en espera, en el local de la venta.
+ *
+ * Es lo mismo que hace la cola online al entrar un pedido: sube `reservado`, baja lo
+ * publicable en Mercado Libre y en la tienda, y la prenda sigue en el estante
+ * hasta que la venta se cobre (se suelta la reserva y se descuenta) o se anule
+ * (se suelta). El faltante se decide igual que al vender: ver `prepararSalida`.
+ *
+ * Lo apartado se guarda en `sale.reservaStock` como foto {variantId: unidades}.
+ * Soltar se hace siempre con esa foto y no recalculando desde los ítems: si
+ * mientras tanto se redefinió un pack, recalcular soltaría las reservas de
+ * otros pedidos.
+ *
+ * @returns {Promise<{altas: Array}>}
+ */
+async function reservarStockVenta(sale, t, { employeeId = null, confirmarAltaStock = false } = {}) {
+  if (sale.reservaStock) {
+    throw new Error(`La venta ${sale.numero} ya tiene mercadería apartada: hay que soltarla antes de volver a apartar.`);
+  }
+
+  const { lineas, faltantes, local } = await prepararSalida(sale, t, { employeeId, confirmarAltaStock, verbo: 'apartar' });
+
+  const mapa = {};
+  // En orden de id para que dos cajas apartando lo mismo no se esperen en cruz.
+  for (const l of [...lineas].sort((a, b) => a.variant.id - b.variant.id)) {
+    const ok = await stockService.reservar(l.variant.id, local, sale.businessId, l.pide, t);
+    if (!ok) {
+      const nombreLocal = local ? await nombreDeLocal(local, t) : 'este local';
+      const hay = await stockService.stockEn(l.variant.id, local, t);
+      const apartadas = hay - await stockService.disponibleEn(l.variant.id, local, t);
+      throw Object.assign(
+        new Error(`No alcanza para apartar ${l.variant.sku} en ${nombreLocal}: hay ${hay} y `
+          + `${apartadas} ya están apartadas para pedidos online o ventas en espera.`),
+        { status: 409, detalles: { codigo: 'STOCK_APARTADO', sku: l.variant.sku, productVariantId: l.variant.id, hay, apartadas, pide: l.pide, local: nombreLocal } },
+      );
+    }
+    mapa[l.variant.id] = l.pide;
+  }
+
+  await sale.update({ reservaStock: JSON.stringify(mapa) }, { transaction: t });
+
+  return {
+    altas: faltantes.map((l) => ({
+      sku: l.variant.sku,
+      productVariantId: l.variant.id,
+      unidades: l.agregadas || 0,
+    })),
+  };
+}
+
+/**
+ * Suelta lo que la venta tenía apartado. Devuelve true si había algo.
+ *
+ * Si alguna fila ya no tiene esa reserva (alguien corrigió el stock a mano) se
+ * avisa en el log y se sigue: una venta que se cobra o se anula en el mostrador
+ * no se puede trabar por eso.
+ */
+async function liberarReservaVenta(sale, t) {
+  if (!sale.reservaStock) return false;
+
+  let mapa = {};
+  try { mapa = JSON.parse(sale.reservaStock) || {}; } catch { /* foto ilegible: se limpia igual */ }
+  const ids = Object.keys(mapa).map(Number);
+  const local = sale.locationId || await stockService.localPorDefecto(sale.businessId, t);
+
+  await trabarVariantes(ids, t);
+  for (const id of ids.sort((a, b) => a - b)) {
+    const ok = await stockService.liberarReserva(id, local, sale.businessId, mapa[id], t);
+    if (!ok) log.warn('venta', 'no se pudo soltar una reserva de venta en espera', { venta: sale.numero, variante: id });
+  }
+
+  await sale.update({ reservaStock: null }, { transaction: t });
+  return true;
 }
 
 /**
@@ -437,4 +545,7 @@ async function nombreDeLocal(locationId, t) {
   return l?.nombre || 'este local';
 }
 
-module.exports = { descontarStockVenta, devolverStockVenta, MINIMO };
+module.exports = {
+  descontarStockVenta, devolverStockVenta, reservarStockVenta, liberarReservaVenta,
+  trabarVariantes, requerimientos, MINIMO,
+};

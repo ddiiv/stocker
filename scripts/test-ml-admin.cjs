@@ -132,7 +132,7 @@ publicables.cantidadesPublicables = async () => new Map([[1, { cantidad: 4 }], [
   tit('Descripción y pausa');
   rechazarPut = (id) => (id === 'MLA2' ? errorMl(400, 'item.description.type.invalid') : null);
   const d = await a.guardarDescripcion(1, { itemIds: ['MLA1', 'MLA2', 'MLA3'], texto: 'Talle < 40 >\r\nAlgodón' });
-  chk('un error no frena al resto y sale textual', [2, 1, 'ML 400: item.description.type.invalid'], [d.cambiadas, d.fallaron, d.resultados[1].error]);
+  chk('un error no frena al resto y sale textual', [2, 1, 'ML 400: item.description.type.invalid | {"message":"item.description.type.invalid"}'], [d.cambiadas, d.fallaron, d.resultados[1].error]);
   chk('texto plano tal cual lo escribió', 'Talle < 40 >\nAlgodón', escrituras[0][1].plain_text);
 
   const deMl = a.conMotivo(Object.assign(new Error('x'), { isAxiosError: true, config: { method: 'get', url: 'https://api.mercadolibre.com/items/bulk?ids=MLA1' }, response: { status: 429, data: { message: 'too_many_requests' } } }));
@@ -278,7 +278,7 @@ publicables.cantidadesPublicables = async () => new Map([[1, { cantidad: 4 }], [
   rechazarPut = (id) => (id === 'MLA2' ? errorMl(400, 'price is not modifiable alone') : null);
   const ap = await a.aplicarPrecios(plan, { esperar: async () => {} });
   chk('el PUT lleva sólo el precio', [['MLA1', { price: 21000 }], ['MLA2', { price: 22000 }]], escrituras);
-  chk('error textual por ítem', [1, 1, 'ML 400: price is not modifiable alone'], [ap.cambiados, ap.fallaron, ap.porItem.MLA2.error]);
+  chk('error textual por ítem', [1, 1, 'ML 400: price is not modifiable alone | {"message":"price is not modifiable alone"}'], [ap.cambiados, ap.fallaron, ap.porItem.MLA2.error]);
   chk('sólo el que cambió queda para reponer el descuento, y del negocio', [[1, 'MLA1', { descuentoHasta: null }]], linkCambios);
   linkCambios.length = 0;
   rechazarPut = () => errorMl(503, 'x');

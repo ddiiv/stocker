@@ -744,6 +744,8 @@ r.patch ('/sales/:numero/estado',           requireAuth, requirePermission('vent
 // Anular: devuelve el stock, cancela la deuda y exige el motivo. Separado del
 // cambio de estado porque deshace cosas, no sólo mueve una etiqueta.
 r.post  ('/sales/:numero/anular',           requireAuth, requirePermission('ventas','editar'), saleCtrl.anularSale);
+// Editar una venta (en espera o cobrada con la caja abierta): mismo número, local y vendedor.
+r.put   ('/sales/:numero',                  requireAuth, requirePermission('ventas','editar'), saleCtrl.editarSale);
 r.post  ('/sales/cotizacion/:numero/convertir', requireAuth, requirePermission('cotizaciones','editar'), saleCtrl.convertQuoteToSale);
 
 // ── Invoices ─────────────────────────────────────────────────────

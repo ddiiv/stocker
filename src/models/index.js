@@ -2068,6 +2068,22 @@ const Sale = db.define('Sale', {
   // se cobró, no en aquel en que se hizo la venta.
   cobradoEn:            { type: DataTypes.DATE, allowNull: true },
   cobradoPorEmployeeId: { type: DataTypes.INTEGER, allowNull: true },
+  /*
+   * Venta en espera: el cliente sigue en el mostrador y la caja atiende al
+   * siguiente. Es contado, pendiente y sin cobros; la mercadería queda apartada
+   * (`reservaStock`) hasta que se cobre o se anule.
+   */
+  enEspera:     { type: DataTypes.BOOLEAN, allowNull: true, defaultValue: false },
+  /*
+   * Foto de lo que esta venta tiene apartado: JSON {variantId: unidades} en el
+   * local de la venta, o null si no hay nada apartado. Se guarda y no se
+   * recalcula desde los ítems porque la composición de un pack puede cambiar
+   * mientras la venta espera, y soltar con la composición nueva liberaría
+   * reservas de otros pedidos.
+   */
+  reservaStock: { type: DataTypes.TEXT, allowNull: true },
+  editadaEn:    { type: DataTypes.DATE, allowNull: true },
+  vecesEditada: { type: DataTypes.INTEGER, allowNull: true, defaultValue: 0 },
   esMayorista:  { type: DataTypes.BOOLEAN, defaultValue: false },
   subtotal:     { type: DataTypes.DECIMAL(12,2), defaultValue: 0 },
   descuentoPct: { type: DataTypes.DECIMAL(5,2), defaultValue: 0 },

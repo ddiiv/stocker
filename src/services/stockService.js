@@ -314,7 +314,7 @@ async function mover({
        */
       const err = new Error(apartado > 0
         ? `Quedaría en ${libre - pide}: hay ${hay} en el local pero ${apartado} `
-          + 'están apartadas para pedidos online que todavía no se despacharon.'
+          + 'están apartadas para pedidos online o ventas en espera que todavía no se despacharon.'
         : `Quedaría en ${libre - pide}: no se puede sacar más de lo que hay en el local.`);
       err.status = 409;
       err.disponible = libre;

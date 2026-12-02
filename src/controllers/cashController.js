@@ -1,5 +1,6 @@
 const { CashShift, CashMovement, Employee, Business, BusinessLocation } = require('../models');
 const { sendCashDiscrepancyAlert } = require('../services/emailService');
+const sequelize = require('../config/database');
 const caja = require('../services/cashService');
 const { log } = require('../utils/logger');
 
@@ -66,14 +67,27 @@ const cerrar = async (req, res, next) => {
   try {
     if (!soloEmpleados(req, res)) return;
 
-    const turno = await caja.turnoAbierto(req.auth.employeeId, req.auth.businessId);
-    if (!turno) return res.status(404).json({ message: 'No tenés ningún turno abierto.' });
-
-    const resultado = await caja.cerrarTurno({
-      turno,
-      montoDeclarado: req.body?.montoDeclarado,
-      notaCierre: req.body?.notaCierre,
-    });
+    // En una transacción y con el turno trabado: editar una venta cobrada en
+    // esta caja toma el mismo lock, así que un cierre no congela números viejos.
+    const t = await sequelize.transaction();
+    let turno, resultado;
+    try {
+      turno = await caja.turnoAbierto(req.auth.employeeId, req.auth.businessId, t, { trabar: true });
+      if (!turno) {
+        await t.rollback();
+        return res.status(404).json({ message: 'No tenés ningún turno abierto.' });
+      }
+      resultado = await caja.cerrarTurno({
+        turno,
+        montoDeclarado: req.body?.montoDeclarado,
+        notaCierre: req.body?.notaCierre,
+        transaction: t,
+      });
+      await t.commit();
+    } catch (err) {
+      await t.rollback().catch(() => {});
+      throw err;
+    }
 
     if (resultado.descuadre) {
       // Queda registrado para que el dueño lo vea en el listado. El importe no

@@ -39,11 +39,13 @@ class ErrorCaja extends Error {
 /** Turno abierto del empleado, o null. */
 // La transacción es opcional: quien registra un movimiento dentro de una
 // transacción necesita leer el turno con la misma vista de la base.
-async function turnoAbierto(employeeId, businessId, transaction = null) {
+// `trabar` toma la fila del turno hasta el commit: es lo que serializa una
+// edición de venta contra el cierre de esa caja.
+async function turnoAbierto(employeeId, businessId, transaction = null, { trabar = false } = {}) {
   return CashShift.findOne({
     where: { employeeId, businessId, estado: 'abierto' },
     order: [['abiertoEn', 'DESC']],
-    ...(transaction ? { transaction } : {}),
+    ...(transaction ? { transaction, ...(trabar ? { lock: transaction.LOCK.UPDATE } : {}) } : {}),
   });
 }
 
@@ -59,7 +61,7 @@ async function turnoAbierto(employeeId, businessId, transaction = null) {
  * semana pasada que se cobra hoy entra a la caja de hoy, y la puede cobrar un
  * empleado distinto del que vendió.
  */
-async function efectivoCobrado(turno) {
+async function efectivoCobrado(turno, transaction = null) {
   const hasta = turno.cerradoEn || new Date();
   const ventas = await Sale.findAll({
     where: {
@@ -69,6 +71,7 @@ async function efectivoCobrado(turno) {
       cobradoEn: { [Op.gte]: turno.abiertoEn, [Op.lte]: hasta },
     },
     include: [{ model: SalePayment, as: 'pagos' }],
+    ...(transaction ? { transaction } : {}),
   });
 
   let total = 0;
@@ -96,8 +99,10 @@ async function efectivoCobrado(turno) {
 }
 
 /** Ingresos, egresos y retiros cargados a mano en el turno. */
-async function movimientosDelTurno(cashShiftId) {
-  const movs = await CashMovement.findAll({ where: { cashShiftId }, order: [['fecha', 'ASC']] });
+async function movimientosDelTurno(cashShiftId, transaction = null) {
+  const movs = await CashMovement.findAll({
+    where: { cashShiftId }, order: [['fecha', 'ASC']], ...(transaction ? { transaction } : {}),
+  });
   let ingresos = 0, egresos = 0, retiros = 0;
   for (const m of movs) {
     const monto = Number(m.monto);
@@ -118,9 +123,9 @@ async function movimientosDelTurno(cashShiftId) {
  * ese número. Se devuelve desglosado para que el empleado pueda entender la
  * diferencia en vez de ver sólo un total que no cierra.
  */
-async function estadoDeTurno(turno) {
-  const { total: efectivoVentas, cantidad: ventasEnEfectivo } = await efectivoCobrado(turno);
-  const { movimientos, ingresos, egresos, retiros } = await movimientosDelTurno(turno.id);
+async function estadoDeTurno(turno, transaction = null) {
+  const { total: efectivoVentas, cantidad: ventasEnEfectivo } = await efectivoCobrado(turno, transaction);
+  const { movimientos, ingresos, egresos, retiros } = await movimientosDelTurno(turno.id, transaction);
 
   const montoEsperado = redondear(
     Number(turno.montoInicial) + efectivoVentas + ingresos - egresos - retiros
@@ -168,16 +173,40 @@ async function abrirTurno({ employeeId, businessId, locationId, montoInicial }) 
   });
 }
 
-/** Cierra el turno con el conteo físico y deja registrada la diferencia. */
-async function cerrarTurno({ turno, montoDeclarado, notaCierre }) {
+/**
+ * Cierra el turno con el conteo físico y deja registrada la diferencia.
+ *
+ * Se frena si quien cierra tiene ventas en espera: tienen la mercadería
+ * apartada y no hay caja donde cobrarlas, así que se cobran o se anulan antes.
+ * No se anulan solas: es plata y stock de un cliente que puede seguir en el mostrador.
+ */
+async function cerrarTurno({ turno, montoDeclarado, notaCierre, transaction = null }) {
   if (turno.estado !== 'abierto') throw new ErrorCaja('Este turno ya está cerrado.');
+
+  const opt = transaction ? { transaction } : {};
+  const enEspera = await Sale.findAll({
+    where: { businessId: turno.businessId, employeeId: turno.employeeId, enEspera: true, estado: 'pendiente' },
+    attributes: ['numero', 'total'], order: [['id', 'ASC']], ...opt,
+  });
+  if (enEspera.length) {
+    const err = new ErrorCaja(
+      `Tenés ${enEspera.length} ${enEspera.length === 1 ? 'venta en espera' : 'ventas en espera'}: `
+      + `${enEspera.map((v) => v.numero).join(', ')}. Cobralas o anulalas antes de cerrar la caja.`,
+      409,
+    );
+    err.detalles = {
+      codigo: 'TURNO_CON_VENTAS_EN_ESPERA',
+      ventas: enEspera.map((v) => ({ numero: v.numero, total: Number(v.total) })),
+    };
+    throw err;
+  }
 
   const declarado = redondear(montoDeclarado);
   if (!Number.isFinite(declarado) || declarado < 0) {
     throw new ErrorCaja('El monto contado no puede ser negativo.');
   }
 
-  const { desglose } = await estadoDeTurno(turno);
+  const { desglose } = await estadoDeTurno(turno, transaction);
   const diferencia = redondear(declarado - desglose.montoEsperado);
 
   await turno.update({
@@ -187,7 +216,7 @@ async function cerrarTurno({ turno, montoDeclarado, notaCierre }) {
     diferencia,
     estado: 'cerrado',
     notaCierre: notaCierre || null,
-  });
+  }, opt);
 
   return { turno, desglose, diferencia, descuadre: diferencia !== 0 };
 }

@@ -1,12 +1,15 @@
 const path = require('path');
 const { Op } = require('sequelize');
 const sequelize = require('../config/database');
-const { Sale, SaleItem, SalePayment, PaymentMethod, ProductVariant, Product, Employee, BusinessLocation, Business, BusinessCuit, Client } = require('../models');
+const { Sale, SaleItem, SalePayment, PaymentMethod, ProductVariant, Product, Employee, BusinessLocation, Business, BusinessCuit, Client, Invoice, CashShift } = require('../models');
 const { citar } = require('../utils/sqlHelpers');
 const { nextSaleNumber, crearConNumero } = require('../services/invoiceNumberService');
 const { calcularPagos } = require('../services/paymentService');
 const { cargarVenta, registrarMovimiento, redondear } = require('../services/creditService');
-const { descontarStockVenta, devolverStockVenta } = require('../services/saleStockService');
+const {
+  descontarStockVenta, devolverStockVenta, reservarStockVenta, liberarReservaVenta, trabarVariantes, requerimientos,
+} = require('../services/saleStockService');
+const { turnoAbierto } = require('../services/cashService');
 const { esAdministradorTotal } = require('../middleware/auth');
 const { alcanza: alcanzaNivel } = require('../config/permisos');
 const stockService = require('../services/stockService');
@@ -41,7 +44,8 @@ async function notifySaleAsync(saleId, businessId) {
         { association: 'pagos' },
       ],
     });
-    if (!sale || sale.tipo === 'cotizacion') return;
+    // Una venta en espera todavía no es una venta: se avisa recién al cobrarla.
+    if (!sale || sale.tipo === 'cotizacion' || sale.enEspera) return;
 
     const business = await Business.findByPk(businessId);
     const emisor   = await BusinessCuit.findOne({ where: { businessId, esPrincipal: true } })
@@ -173,13 +177,125 @@ async function condicionMedioPago(valor, businessId) {
   );
 }
 
+/*
+ * ── Editar una venta: qué se puede y qué no ──────────────────────
+ *
+ * Una venta pendiente (en espera o vieja) siempre se puede editar. Una cobrada
+ * sólo mientras su plata siga en una caja abierta y sin comprobante fiscal:
+ * cambiarla después descuadraría un arqueo ya cerrado o dejaría una factura
+ * de ARCA que no dice lo que la venta dice.
+ *
+ * El contexto se trae en LOTE —facturas y turnos de toda la página— para no
+ * hacer una consulta por fila del listado.
+ */
+async function contextoEditabilidad(ventas, auth, t = null, { trabarTurnos = false } = {}) {
+  const opt = t ? { transaction: t } : {};
+  const ids = ventas.map((v) => v.id);
+  const facturas = ids.length
+    ? await Invoice.findAll({
+      where: { saleId: ids, businessId: auth.businessId, clase: 'factura' },
+      attributes: ['saleId', 'numero'], ...opt,
+    })
+    : [];
+
+  const cobradores = [...new Set(ventas
+    .filter((v) => v.estado === 'pagado' && v.cobradoPorEmployeeId)
+    .map((v) => v.cobradoPorEmployeeId))];
+  const turnos = cobradores.length
+    ? await CashShift.findAll({
+      where: { businessId: auth.businessId, employeeId: cobradores, estado: 'abierto' },
+      order: [['abiertoEn', 'DESC']],
+      ...opt, ...(t && trabarTurnos ? { lock: t.LOCK.UPDATE } : {}),
+    })
+    : [];
+  const turnoDe = new Map();
+  for (const tu of turnos) if (!turnoDe.has(tu.employeeId)) turnoDe.set(tu.employeeId, tu);
+
+  const empleado = auth.employeeId
+    ? await Employee.findOne({
+      where: { id: auth.employeeId, businessId: auth.businessId }, attributes: ['id', 'locationId'], ...opt,
+    })
+    : null;
+
+  return {
+    facturaDe: new Map(facturas.map((f) => [f.saleId, f.numero])),
+    turnoDe,
+    esEmpleado: Boolean(auth.employeeId),
+    localDelEmpleado: empleado?.locationId || null,
+  };
+}
+
+/** Por qué una venta NO se puede editar, o null si se puede. Pura: sólo mira el contexto. */
+function motivoNoEditable(venta, ctx) {
+  if (venta.tipo === 'cotizacion') return 'cotizacion';
+  if (venta.estado === 'cancelado') return 'cancelada';
+  if (venta.condicionPago === 'cuenta_corriente') return 'fiada';
+  // Un empleado sólo toca ventas de SU local; sin local no hay de dónde recalcular.
+  if (!venta.locationId || (ctx.esEmpleado && ctx.localDelEmpleado !== venta.locationId)) return 'otro local';
+  if (venta.estado !== 'pagado') return null;
+  if (ctx.facturaDe.has(venta.id)) return 'facturada';
+  if (venta.cobradoPorEmployeeId) {
+    const turno = ctx.turnoDe.get(venta.cobradoPorEmployeeId);
+    if (!turno || !venta.cobradoEn || new Date(venta.cobradoEn) < new Date(turno.abiertoEn)) return 'caja cerrada';
+  }
+  return null;
+}
+
+/** Los tres campos que el detalle y el listado agregan a cada venta. */
+function camposEditables(venta, ctx) {
+  const motivo = motivoNoEditable(venta, ctx);
+  return {
+    editable: !motivo,
+    motivoNoEditable: motivo,
+    // Lo que la pantalla devuelve al editar: si cambió mientras tanto, 409.
+    version: venta.updatedAt ? new Date(venta.updatedAt).toISOString() : null,
+  };
+}
+
+/** El error de una venta que no se puede editar, con el motivo para la pantalla. */
+function errorNoEditable(motivo, venta, ctx) {
+  const mensajes = {
+    cotizacion: 'Las cotizaciones ya no se usan y no se editan.',
+    cancelada: 'Esta venta está anulada: no se puede editar.',
+    fiada: 'Una venta fiada no se edita: anulala y hacela de nuevo.',
+    'otro local': 'Esta venta es de otro local: sólo se edita desde el local que la hizo.',
+    facturada: `Esta venta ya tiene la factura ${ctx.facturaDe.get(venta.id)}: anulala con una nota de crédito y hacela de nuevo.`,
+    'caja cerrada': 'La caja en la que se cobró esta venta ya se cerró: no se puede modificar.',
+  };
+  const status = motivo === 'otro local' ? 403 : motivo === 'cotizacion' ? 400 : 409;
+  return Object.assign(new Error(mensajes[motivo]), {
+    status, detalles: { codigo: 'VENTA_NO_EDITABLE', motivo },
+  });
+}
+
+// La venta con todo lo que muestra el detalle, más lo que dice si se puede editar.
+async function detalleDeVenta(where, auth) {
+  const sale = await Sale.findOne({
+    where,
+    include: [
+      { model: SaleItem, as: 'items' },
+      { association: 'pagos' },
+      { association: 'cliente' },
+      { association: 'empleado', attributes: ['id', 'nombre', 'apellido'] },
+      { association: 'local', attributes: ['id', 'nombre', 'direccion'] },
+      { association: 'factura' },
+    ],
+  });
+  if (!sale) return null;
+  const ctx = await contextoEditabilidad([sale], auth);
+  return { ...sale.toJSON(), ...camposEditables(sale, ctx) };
+}
+
 // GET /api/sales
 const getSales = async (req, res, next) => {
   try {
-    const { tipo, estado, condicionPago, medioPago, desde, hasta, clientId, page = 1, limit = 30 } = req.query;
+    const { tipo, estado, condicionPago, medioPago, desde, hasta, clientId, enEspera, locationId, page = 1, limit = 30 } = req.query;
     const { Op } = require('sequelize');
     const where = { businessId: req.auth.businessId };
-    if (tipo)     where.tipo   = tipo;
+    // Las cotizaciones ya no se usan: no aparecen salvo que se pidan.
+    where.tipo = tipo || { [Op.ne]: 'cotizacion' };
+    if (enEspera === '1' || enEspera === 'true') where.enEspera = true;
+    if (locationId) where.locationId = Number(locationId) || -1;
     if (estado)   where.estado = estado;
     if (clientId) where.clientId = clientId;
     // Permite listar sólo lo fiado sin traerse todas las ventas al frontend.
@@ -249,11 +365,15 @@ const getSales = async (req, res, next) => {
       Sale.count({ where: { ...where, saldoPendiente: { [Op.gt]: 0 } } }),
     ]);
 
+    // Un solo contexto para toda la página: facturas y turnos en lote.
+    const ctx = await contextoEditabilidad(rows, req.auth);
+    const data = rows.map((r) => ({ ...r.toJSON(), ...camposEditables(r, ctx) }));
+
     res.json({
       total: count,
       page: pagina,
       totalPages: Math.ceil(count / tope),
-      data: rows,
+      data,
       resumen: {
         cantidad: count,
         cobradas: cantidadCobradas,
@@ -292,21 +412,318 @@ const dondeVenta = (req, extra = {}) => ({
 // GET /api/sales/:numero
 const getSale = async (req, res, next) => {
   try {
-    const sale = await Sale.findOne({
-      where: dondeVenta(req),
-      include: [
-        { model: SaleItem, as: 'items' },
-        { association: 'pagos' },
-        { association: 'cliente' },
-        { association: 'empleado', attributes: ['id', 'nombre', 'apellido'] },
-        { association: 'local', attributes: ['id', 'nombre', 'direccion'] },
-        { association: 'factura' },
-      ],
-    });
+    const sale = await detalleDeVenta(dondeVenta(req), req.auth);
     if (!sale) return res.status(404).json({ message: 'Venta no encontrada.' });
     res.json(sale);
   } catch (error) { next(error); }
 };
+
+  /*
+   * El cliente también tiene que ser de este negocio.
+   *
+   * Se comprobaba para la variante y para el local, pero no para el cliente,
+   * y el id viene del cuerpo. Con un clientId ajeno la venta se creaba igual
+   * y la respuesta devolvía la ficha entera del cliente del otro inquilino
+   * —nombre, mail, teléfono, CUIT, DNI, límite de crédito y saldo—, porque
+   * la asociación `cliente` se incluye sin filtro. Probando ids de corrido se
+   * leía la cartera de clientes de toda la plataforma.
+   *
+   * Peor todavía en una venta de verdad: `notifySaleAsync` le manda a esa
+   * persona el comprobante en PDF y un WhatsApp por una compra que nunca hizo.
+   *
+   * La comprobación existía, pero sólo en el camino fiado —dentro de
+   * creditService— y una venta de contado no pasa por ahí.
+   */
+async function clienteDelNegocio(clientId, businessId, t) {
+  const cliente = await Client.findOne({
+    where: { id: clientId, businessId },
+    attributes: ['id'],
+    transaction: t,
+  });
+  if (!cliente) {
+    throw Object.assign(new Error('El cliente no pertenece a este negocio.'), { status: 404 });
+  }
+}
+
+/*
+ * Valida las líneas y arma la venta: precios, descuento y total.
+ *
+ * Es lo que comparten vender (`createSale`) y editar (`editarSale`): los dos
+ * tienen que calcular lo mismo, con las mismas reglas y sin aceptar nunca un
+ * precio que venga del cuerpo del pedido.
+ *
+ * `locationId` ya tiene que estar decidido y validado por quien llama.
+ *
+ * @returns {Promise<{enrichedItems: Array, subtotal: number, descuento: number,
+ *                    pctFinal: number, total: number, esMayorista: boolean}>}
+ */
+async function armarVenta({ businessId, locationId, items, descuentoPct = 0, descuentoMonto }, t) {
+  if (!Array.isArray(items) || !items.length) {
+    throw Object.assign(new Error('La venta necesita al menos un ítem.'), { status: 400 });
+  }
+
+  /*
+   * Las cantidades y el precio se validan ANTES de calcular nada.
+   *
+   * Sin esto entraba cualquier cosa y la venta se guardaba igual:
+   *
+   *   cantidad -5      → total -$59.500, y al descontar stock lo SUMABA.
+   *   cantidad 2,7     → la columna es entera y guardaba 2, pero el subtotal
+   *                      se calculaba con 2,7: se cobraba una unidad que no
+   *                      salía del inventario.
+   *   precio negativo  → total negativo.
+   *
+   * Un total negativo no es un caso raro de laboratorio: entra en las
+   * métricas, en el arqueo de caja y en la cuenta corriente del cliente, y
+   * ahí ya no hay forma de distinguirlo de una devolución real.
+   */
+  for (const item of items) {
+    const cant = Number(item.cantidad);
+    if (!Number.isInteger(cant) || cant <= 0) {
+      throw Object.assign(
+        new Error(`La cantidad de cada artículo tiene que ser un número entero mayor a cero (llegó ${item.cantidad}).`),
+        { status: 400 },
+      );
+    }
+    /*
+     * Un precio en la línea se ignora y se avisa.
+     *
+     * Se responde con un error en vez de descartarlo en silencio: quien lo
+     * manda cree que está fijando el precio, y dejarlo pasar sin decir nada
+     * haría que se entere recién al leer el total cobrado.
+     */
+    if (item.precioUnitario !== undefined && item.precioUnitario !== null) {
+      throw Object.assign(
+        new Error('El precio de cada artículo lo calcula el servidor según la lista y la regla del local. '
+          + 'Para vender por menos, usá el descuento de la venta.'),
+        { status: 400 },
+      );
+    }
+  }
+
+  /*
+   * ── El descuento: en porcentaje o en plata ───────────────────
+   *
+   * En el mostrador se regatea de las dos maneras. "Te hago el 10%" y "te lo
+   * dejo en 45.000" son la misma conversación, y hasta ahora sólo entraba la
+   * primera: para la segunda había que sacar la cuenta a mano, redondear, y
+   * cargar un porcentaje que casi nunca daba el número prometido.
+   *
+   * Se manda uno de los dos, nunca los dos. Aceptar ambos obligaría a decidir
+   * cuál gana, y esa decisión —tomada en silencio— es la que después hace que
+   * el ticket diga una cosa y la caja otra.
+   *
+   * Los dos se guardan igual: el importe porque es lo que se descontó de
+   * verdad, y el porcentaje porque es como se lee un descuento de un vistazo.
+   * Cuando se pide por plata, el porcentaje se deriva; cuando se pide por
+   * porcentaje, el importe. El que manda a la hora de cobrar es siempre el
+   * importe.
+   */
+  const pidePorMonto = descuentoMonto !== undefined && descuentoMonto !== null && descuentoMonto !== '';
+  const pidePorPct = Number(descuentoPct) > 0;
+  if (pidePorMonto && pidePorPct) {
+    throw Object.assign(
+      new Error('Elegí una sola forma de descuento: por porcentaje o por importe, no las dos.'),
+      { status: 400 },
+    );
+  }
+
+  /*
+   * Con 150 el total quedaba negativo; con -50 el descuento sumaba en vez de
+   * restar y la venta salía más cara que la suma de sus artículos.
+   */
+  const pct = Number(descuentoPct) || 0;
+  if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+    throw Object.assign(new Error('El descuento tiene que estar entre 0 y 100.'), { status: 400 });
+  }
+
+  const montoDesc = pidePorMonto ? Number(descuentoMonto) : 0;
+  if (pidePorMonto && (!Number.isFinite(montoDesc) || montoDesc < 0)) {
+    throw Object.assign(new Error('El descuento en pesos no puede ser negativo.'), { status: 400 });
+  }
+
+  // Las unidades hacen falta para la regla del local, que se evalúa más abajo
+  // —cuando ya se sabe de qué local sale y cuánto suma la venta en lista.
+  const totalUnidades = items.reduce((s, i) => s + Number(i.cantidad), 0);
+
+  /*
+   * Si se está vendiendo en un puesto de feria.
+   *
+   * Se resuelve una vez, acá, y no dentro del bucle de líneas: el lugar es el
+   * mismo para toda la venta y son decenas de líneas. Va después de que
+   * `locationId` quedó decidido —lo elige el empleado, el dueño o el sistema
+   * cuando hay uno solo—, que es el único momento en que se sabe cuál es.
+   */
+  const localDeLaVenta = await BusinessLocation.findByPk(locationId, { transaction: t });
+  const esLocalDeFeria = localDeLaVenta?.tipo === 'feria';
+
+  /*
+   * Las variantes, de UNA consulta.
+   *
+   * Antes se pedía una por línea dentro del bucle: una venta de veinte
+   * artículos hacía veinte viajes a la base sosteniendo la transacción. Y
+   * ahora hace falta tenerlas todas antes de empezar, porque el umbral por
+   * monto necesita el total en lista para decidir si la venta es mayorista, y
+   * ese total no se sabe hasta haber mirado todos los precios.
+   */
+  const idsPedidos = [...new Set(items.map((i) => Number(i.productVariantId)).filter(Boolean))];
+  const variantesEncontradas = await ProductVariant.findAll({
+    where: { id: idsPedidos },
+    include: [{ model: Product, as: 'producto', required: true }],
+    transaction: t,
+  });
+  const porId = new Map(
+    variantesEncontradas
+      .filter((v) => v.producto?.businessId === businessId)
+      .map((v) => [v.id, v]),
+  );
+  // El id de variante viene del cliente: sin esta comprobación se puede
+  // vender el producto de otro negocio, leyendo su título y su precio y
+  // descontándole el stock.
+  const ajena = idsPedidos.find((id) => !porId.has(id));
+  if (ajena) {
+    throw Object.assign(new Error(`Variante ${ajena} no encontrada.`), { status: 404 });
+  }
+
+  /*
+   * Mayorista o minorista, según la regla DEL LOCAL.
+   *
+   * El umbral por monto se mide en lista: el precio depende del total y el
+   * total del precio, así que hay que cortar el círculo por algún lado.
+   * Midiendo a precio minorista, el número contra el que se compara es el
+   * mismo que el cajero ve mientras arma la venta.
+   */
+  const totalEnLista = items.reduce((suma, i) => {
+    const v = porId.get(Number(i.productVariantId));
+    return suma + (v ? calcPrecio(v, false) * Number(i.cantidad) : 0);
+  }, 0);
+  const esMayorista = reglaMayorista.esMayorista(localDeLaVenta, totalUnidades, totalEnLista);
+
+  // Construir sale items
+  const enrichedItems = [];
+  for (const item of items) {
+    const variant = porId.get(Number(item.productVariantId));
+
+    /*
+     * Stock disponible.
+     *
+     * Al descontar se hacía Math.max(0, stock - cantidad), que recorta a cero
+     * en silencio: vender 5 unidades teniendo 2 dejaba la venta hecha y el
+     * stock en 0, sin que nadie se enterara. A partir de ahí el inventario
+     * miente y la diferencia sólo aparece al contar a mano.
+     *
+     * Se exige cuando la mercadería sale ahora, esté cobrada o fiada: lo que
+     * importa es que salga del depósito, no que haya entrado la plata.
+     */
+    /*
+     * Feria y catálogo normal no se mezclan.
+     *
+     * Un producto de feria tiene su propio precio y no lleva stock; uno
+     * normal lleva stock y tiene el precio del local. Venderlos en el lugar
+     * equivocado sería cobrar el precio de otro mundo, y en el caso del de
+     * feria en un local normal, además, sacar mercadería que nadie contó.
+     *
+     * Se comprueba por línea y no una sola vez: alcanza con que UNA línea
+     * esté cruzada para que la venta entera esté mal.
+     */
+    const productoEsFeria = Boolean(variant.producto?.esFeria);
+    if (productoEsFeria && !esLocalDeFeria) {
+      throw Object.assign(new Error(
+        `"${variant.producto.titulo}" es un producto de evento y sólo se vende en un local de evento.`,
+      ), { status: 400, codigo: 'FERIA_LOCAL_EQUIVOCADO' });
+    }
+    if (!productoEsFeria && esLocalDeFeria) {
+      throw Object.assign(new Error(
+        `En un local de evento sólo se venden productos de evento. "${variant.producto.titulo}" es del catálogo normal.`,
+      ), { status: 400, codigo: 'FERIA_LOCAL_EQUIVOCADO' });
+    }
+
+    /*
+     * El stock NO se comprueba acá.
+     *
+     * Estaba comprobado en dos lugares —esta vuelta y `descontarStockVenta`—
+     * sobre dos lecturas distintas: ésta sin trabar la fila, la otra con la
+     * fila trabada. Dos copias de la misma regla que podían no coincidir, y
+     * la que decidía de verdad era siempre la segunda.
+     *
+     * Ahora la decisión vive en un solo lado, el que tiene las filas
+     * bloqueadas y puede dar de alta lo que falte antes de descontar. Acá
+     * sólo se arman las líneas.
+     */
+
+    /*
+     * El precio lo pone el servidor. Siempre.
+     *
+     * Antes esto era `item.precioUnitario ?? calcPrecio(...)`: si el cliente
+     * mandaba un precio, se cobraba ese. Ninguna de nuestras dos pantallas lo
+     * manda —las dos mandan sólo variante y cantidad— así que la rama existía
+     * únicamente para quien armara el pedido a mano. Con un token válido y un
+     * `precioUnitario: 0` se llevaba la mercadería, con la venta registrada y
+     * el stock descontado como si todo estuviera bien. La caja cerraba y el
+     * inventario también; el agujero sólo se veía en la plata.
+     *
+     * El descuento legítimo tiene su lugar: `descuentoPct` y `descuentoMonto`
+     * se aplican sobre la venta, quedan escritos y se ven en el detalle. Un
+     * precio de línea inventado no dejaba ningún rastro de que hubo descuento.
+     */
+    const precioUnitario = calcPrecio(variant, esMayorista);
+    const subtotal = precioUnitario * item.cantidad;
+
+    enrichedItems.push({
+      productVariantId: variant.id,
+      titulo:           variant.producto.titulo,
+      sku:              variant.sku,
+      skuAgrupador:     variant.producto.skuAgrupador,
+      variante1Nombre:  variant.variante1Nombre,
+      variante1Valor:   variant.variante1Valor,
+      variante2Nombre:  variant.variante2Nombre,
+      variante2Valor:   variant.variante2Valor,
+      cantidad:         item.cantidad,
+      precioUnitario,
+      /*
+       * El costo del día, congelado en la línea.
+       *
+       * Es lo que después permite decir qué margen dejó ESTA venta. Leerlo
+       * del producto al analizar hace que una suba del proveedor cambie los
+       * márgenes de todos los meses anteriores.
+       */
+      costoUnitario:    precioService.costo(variant, variant.producto),
+      subtotal,
+      esMayorista,
+    });
+  }
+
+  const subtotal  = enrichedItems.reduce((s, i) => s + i.subtotal, 0);
+
+  /*
+   * El descuento no puede pasarse del subtotal: más allá de ahí el total se
+   * va a negativo y la venta pasa a ser una devolución que nadie pidió.
+   */
+  if (pidePorMonto && montoDesc > subtotal) {
+    throw Object.assign(
+      new Error(`El descuento ($ ${montoDesc.toLocaleString('es-AR')}) es mayor que la venta `
+        + `($ ${subtotal.toLocaleString('es-AR')}).`),
+      { status: 400 },
+    );
+  }
+
+  const descuento = pidePorMonto
+    ? Math.round(montoDesc * 100) / 100
+    : Math.round(subtotal * pct / 100 * 100) / 100;
+
+  /*
+   * El porcentaje que ese importe representa, para que el detalle pueda
+   * decirlo. Con subtotal cero no hay porcentaje que calcular —dividir daría
+   * infinito— y el descuento tampoco tiene sobre qué aplicarse.
+   */
+  const pctFinal = pidePorMonto
+    ? (subtotal > 0 ? Math.round(descuento / subtotal * 100 * 100) / 100 : 0)
+    : pct;
+
+  const total = subtotal - descuento;
+
+  return { enrichedItems, subtotal, descuento, pctFinal, total, esMayorista };
+}
 
 // POST /api/sales
 const createSale = async (req, res, next) => {
@@ -331,9 +748,17 @@ const createSale = async (req, res, next) => {
        * podría inventarse inventario mandando el número que quiera.
        */
       confirmarAltaStock = false,
+      // La venta queda esperando: sin cobrar, con la mercadería apartada.
+      enEspera = false,
     } = req.body;
 
     if (!items.length) throw Object.assign(new Error('La venta necesita al menos un ítem.'), { status: 400 });
+
+    // Una venta en espera es de contado: ni presupuesto ni fiado.
+    const enEsperaPedida = enEspera === true;
+    if (enEsperaPedida && (tipo === 'cotizacion' || condicionPedida === 'cuenta_corriente')) {
+      throw Object.assign(new Error('Una venta en espera es de contado.'), { status: 400 });
+    }
 
     /*
      * Emitir un presupuesto es un permiso aparte.
@@ -389,32 +814,7 @@ const createSale = async (req, res, next) => {
       );
     }
 
-    /*
-     * El cliente también tiene que ser de este negocio.
-     *
-     * Se comprobaba para la variante y para el local, pero no para el cliente,
-     * y el id viene del cuerpo. Con un clientId ajeno la venta se creaba igual
-     * y la respuesta devolvía la ficha entera del cliente del otro inquilino
-     * —nombre, mail, teléfono, CUIT, DNI, límite de crédito y saldo—, porque
-     * la asociación `cliente` se incluye sin filtro. Probando ids de corrido se
-     * leía la cartera de clientes de toda la plataforma.
-     *
-     * Peor todavía en una venta de verdad: `notifySaleAsync` le manda a esa
-     * persona el comprobante en PDF y un WhatsApp por una compra que nunca hizo.
-     *
-     * La comprobación existía, pero sólo en el camino fiado —dentro de
-     * creditService— y una venta de contado no pasa por ahí.
-     */
-    if (clientId) {
-      const cliente = await Client.findOne({
-        where: { id: clientId, businessId: req.auth.businessId },
-        attributes: ['id'],
-        transaction: t,
-      });
-      if (!cliente) {
-        throw Object.assign(new Error('El cliente no pertenece a este negocio.'), { status: 404 });
-      }
-    }
+    if (clientId) await clienteDelNegocio(clientId, req.auth.businessId, t);
 
     /*
      * Estado y salida de mercadería, que dejaron de ir juntos.
@@ -425,8 +825,9 @@ const createSale = async (req, res, next) => {
      *                      el vendedor destilde "se la lleva": una seña que
      *                      queda en el local no puede descontar stock.
      */
-    const finalEstado = tipo === 'cotizacion' || esFiado ? 'pendiente' : (estado || 'pendiente');
-    const sacaMercaderia = tipo === 'cotizacion'
+    // En espera: nunca cobrada ni entregada, lo que llegue en `estado` o `pagos` se ignora.
+    const finalEstado = tipo === 'cotizacion' || esFiado || enEsperaPedida ? 'pendiente' : (estado || 'pendiente');
+    const sacaMercaderia = tipo === 'cotizacion' || enEsperaPedida
       ? false
       : (esFiado ? descontarStock !== false : finalEstado === 'pagado');
 
@@ -568,265 +969,9 @@ const createSale = async (req, res, next) => {
       }
     }
 
-    /*
-     * Las cantidades y el precio se validan ANTES de calcular nada.
-     *
-     * Sin esto entraba cualquier cosa y la venta se guardaba igual:
-     *
-     *   cantidad -5      → total -$59.500, y al descontar stock lo SUMABA.
-     *   cantidad 2,7     → la columna es entera y guardaba 2, pero el subtotal
-     *                      se calculaba con 2,7: se cobraba una unidad que no
-     *                      salía del inventario.
-     *   precio negativo  → total negativo.
-     *
-     * Un total negativo no es un caso raro de laboratorio: entra en las
-     * métricas, en el arqueo de caja y en la cuenta corriente del cliente, y
-     * ahí ya no hay forma de distinguirlo de una devolución real.
-     */
-    for (const item of items) {
-      const cant = Number(item.cantidad);
-      if (!Number.isInteger(cant) || cant <= 0) {
-        throw Object.assign(
-          new Error(`La cantidad de cada artículo tiene que ser un número entero mayor a cero (llegó ${item.cantidad}).`),
-          { status: 400 },
-        );
-      }
-      /*
-       * Un precio en la línea se ignora y se avisa.
-       *
-       * Se responde con un error en vez de descartarlo en silencio: quien lo
-       * manda cree que está fijando el precio, y dejarlo pasar sin decir nada
-       * haría que se entere recién al leer el total cobrado.
-       */
-      if (item.precioUnitario !== undefined && item.precioUnitario !== null) {
-        throw Object.assign(
-          new Error('El precio de cada artículo lo calcula el servidor según la lista y la regla del local. '
-            + 'Para vender por menos, usá el descuento de la venta.'),
-          { status: 400 },
-        );
-      }
-    }
-
-    /*
-     * ── El descuento: en porcentaje o en plata ───────────────────
-     *
-     * En el mostrador se regatea de las dos maneras. "Te hago el 10%" y "te lo
-     * dejo en 45.000" son la misma conversación, y hasta ahora sólo entraba la
-     * primera: para la segunda había que sacar la cuenta a mano, redondear, y
-     * cargar un porcentaje que casi nunca daba el número prometido.
-     *
-     * Se manda uno de los dos, nunca los dos. Aceptar ambos obligaría a decidir
-     * cuál gana, y esa decisión —tomada en silencio— es la que después hace que
-     * el ticket diga una cosa y la caja otra.
-     *
-     * Los dos se guardan igual: el importe porque es lo que se descontó de
-     * verdad, y el porcentaje porque es como se lee un descuento de un vistazo.
-     * Cuando se pide por plata, el porcentaje se deriva; cuando se pide por
-     * porcentaje, el importe. El que manda a la hora de cobrar es siempre el
-     * importe.
-     */
-    const pidePorMonto = descuentoMonto !== undefined && descuentoMonto !== null && descuentoMonto !== '';
-    const pidePorPct = Number(descuentoPct) > 0;
-    if (pidePorMonto && pidePorPct) {
-      throw Object.assign(
-        new Error('Elegí una sola forma de descuento: por porcentaje o por importe, no las dos.'),
-        { status: 400 },
-      );
-    }
-
-    /*
-     * Con 150 el total quedaba negativo; con -50 el descuento sumaba en vez de
-     * restar y la venta salía más cara que la suma de sus artículos.
-     */
-    const pct = Number(descuentoPct) || 0;
-    if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
-      throw Object.assign(new Error('El descuento tiene que estar entre 0 y 100.'), { status: 400 });
-    }
-
-    const montoDesc = pidePorMonto ? Number(descuentoMonto) : 0;
-    if (pidePorMonto && (!Number.isFinite(montoDesc) || montoDesc < 0)) {
-      throw Object.assign(new Error('El descuento en pesos no puede ser negativo.'), { status: 400 });
-    }
-
-    // Las unidades hacen falta para la regla del local, que se evalúa más abajo
-    // —cuando ya se sabe de qué local sale y cuánto suma la venta en lista.
-    const totalUnidades = items.reduce((s, i) => s + Number(i.cantidad), 0);
-
-    /*
-     * Si se está vendiendo en un puesto de feria.
-     *
-     * Se resuelve una vez, acá, y no dentro del bucle de líneas: el lugar es el
-     * mismo para toda la venta y son decenas de líneas. Va después de que
-     * `locationId` quedó decidido —lo elige el empleado, el dueño o el sistema
-     * cuando hay uno solo—, que es el único momento en que se sabe cuál es.
-     */
-    const localDeLaVenta = await BusinessLocation.findByPk(locationId, { transaction: t });
-    const esLocalDeFeria = localDeLaVenta?.tipo === 'feria';
-
-    /*
-     * Las variantes, de UNA consulta.
-     *
-     * Antes se pedía una por línea dentro del bucle: una venta de veinte
-     * artículos hacía veinte viajes a la base sosteniendo la transacción. Y
-     * ahora hace falta tenerlas todas antes de empezar, porque el umbral por
-     * monto necesita el total en lista para decidir si la venta es mayorista, y
-     * ese total no se sabe hasta haber mirado todos los precios.
-     */
-    const idsPedidos = [...new Set(items.map((i) => Number(i.productVariantId)).filter(Boolean))];
-    const variantesEncontradas = await ProductVariant.findAll({
-      where: { id: idsPedidos },
-      include: [{ model: Product, as: 'producto', required: true }],
-      transaction: t,
-    });
-    const porId = new Map(
-      variantesEncontradas
-        .filter((v) => v.producto?.businessId === req.auth.businessId)
-        .map((v) => [v.id, v]),
-    );
-    // El id de variante viene del cliente: sin esta comprobación se puede
-    // vender el producto de otro negocio, leyendo su título y su precio y
-    // descontándole el stock.
-    const ajena = idsPedidos.find((id) => !porId.has(id));
-    if (ajena) {
-      throw Object.assign(new Error(`Variante ${ajena} no encontrada.`), { status: 404 });
-    }
-
-    /*
-     * Mayorista o minorista, según la regla DEL LOCAL.
-     *
-     * El umbral por monto se mide en lista: el precio depende del total y el
-     * total del precio, así que hay que cortar el círculo por algún lado.
-     * Midiendo a precio minorista, el número contra el que se compara es el
-     * mismo que el cajero ve mientras arma la venta.
-     */
-    const totalEnLista = items.reduce((suma, i) => {
-      const v = porId.get(Number(i.productVariantId));
-      return suma + (v ? calcPrecio(v, false) * Number(i.cantidad) : 0);
-    }, 0);
-    const esMayorista = reglaMayorista.esMayorista(localDeLaVenta, totalUnidades, totalEnLista);
-
-    // Construir sale items
-    const enrichedItems = [];
-    for (const item of items) {
-      const variant = porId.get(Number(item.productVariantId));
-
-      /*
-       * Stock disponible.
-       *
-       * Al descontar se hacía Math.max(0, stock - cantidad), que recorta a cero
-       * en silencio: vender 5 unidades teniendo 2 dejaba la venta hecha y el
-       * stock en 0, sin que nadie se enterara. A partir de ahí el inventario
-       * miente y la diferencia sólo aparece al contar a mano.
-       *
-       * Se exige cuando la mercadería sale ahora, esté cobrada o fiada: lo que
-       * importa es que salga del depósito, no que haya entrado la plata.
-       */
-      /*
-       * Feria y catálogo normal no se mezclan.
-       *
-       * Un producto de feria tiene su propio precio y no lleva stock; uno
-       * normal lleva stock y tiene el precio del local. Venderlos en el lugar
-       * equivocado sería cobrar el precio de otro mundo, y en el caso del de
-       * feria en un local normal, además, sacar mercadería que nadie contó.
-       *
-       * Se comprueba por línea y no una sola vez: alcanza con que UNA línea
-       * esté cruzada para que la venta entera esté mal.
-       */
-      const productoEsFeria = Boolean(variant.producto?.esFeria);
-      if (productoEsFeria && !esLocalDeFeria) {
-        throw Object.assign(new Error(
-          `"${variant.producto.titulo}" es un producto de evento y sólo se vende en un local de evento.`,
-        ), { status: 400, codigo: 'FERIA_LOCAL_EQUIVOCADO' });
-      }
-      if (!productoEsFeria && esLocalDeFeria) {
-        throw Object.assign(new Error(
-          `En un local de evento sólo se venden productos de evento. "${variant.producto.titulo}" es del catálogo normal.`,
-        ), { status: 400, codigo: 'FERIA_LOCAL_EQUIVOCADO' });
-      }
-
-      /*
-       * El stock NO se comprueba acá.
-       *
-       * Estaba comprobado en dos lugares —esta vuelta y `descontarStockVenta`—
-       * sobre dos lecturas distintas: ésta sin trabar la fila, la otra con la
-       * fila trabada. Dos copias de la misma regla que podían no coincidir, y
-       * la que decidía de verdad era siempre la segunda.
-       *
-       * Ahora la decisión vive en un solo lado, el que tiene las filas
-       * bloqueadas y puede dar de alta lo que falte antes de descontar. Acá
-       * sólo se arman las líneas.
-       */
-
-      /*
-       * El precio lo pone el servidor. Siempre.
-       *
-       * Antes esto era `item.precioUnitario ?? calcPrecio(...)`: si el cliente
-       * mandaba un precio, se cobraba ese. Ninguna de nuestras dos pantallas lo
-       * manda —las dos mandan sólo variante y cantidad— así que la rama existía
-       * únicamente para quien armara el pedido a mano. Con un token válido y un
-       * `precioUnitario: 0` se llevaba la mercadería, con la venta registrada y
-       * el stock descontado como si todo estuviera bien. La caja cerraba y el
-       * inventario también; el agujero sólo se veía en la plata.
-       *
-       * El descuento legítimo tiene su lugar: `descuentoPct` y `descuentoMonto`
-       * se aplican sobre la venta, quedan escritos y se ven en el detalle. Un
-       * precio de línea inventado no dejaba ningún rastro de que hubo descuento.
-       */
-      const precioUnitario = calcPrecio(variant, esMayorista);
-      const subtotal = precioUnitario * item.cantidad;
-
-      enrichedItems.push({
-        productVariantId: variant.id,
-        titulo:           variant.producto.titulo,
-        sku:              variant.sku,
-        skuAgrupador:     variant.producto.skuAgrupador,
-        variante1Nombre:  variant.variante1Nombre,
-        variante1Valor:   variant.variante1Valor,
-        variante2Nombre:  variant.variante2Nombre,
-        variante2Valor:   variant.variante2Valor,
-        cantidad:         item.cantidad,
-        precioUnitario,
-        /*
-         * El costo del día, congelado en la línea.
-         *
-         * Es lo que después permite decir qué margen dejó ESTA venta. Leerlo
-         * del producto al analizar hace que una suba del proveedor cambie los
-         * márgenes de todos los meses anteriores.
-         */
-        costoUnitario:    precioService.costo(variant, variant.producto),
-        subtotal,
-        esMayorista,
-      });
-    }
-
-    const subtotal  = enrichedItems.reduce((s, i) => s + i.subtotal, 0);
-
-    /*
-     * El descuento no puede pasarse del subtotal: más allá de ahí el total se
-     * va a negativo y la venta pasa a ser una devolución que nadie pidió.
-     */
-    if (pidePorMonto && montoDesc > subtotal) {
-      throw Object.assign(
-        new Error(`El descuento ($ ${montoDesc.toLocaleString('es-AR')}) es mayor que la venta `
-          + `($ ${subtotal.toLocaleString('es-AR')}).`),
-        { status: 400 },
-      );
-    }
-
-    const descuento = pidePorMonto
-      ? Math.round(montoDesc * 100) / 100
-      : Math.round(subtotal * pct / 100 * 100) / 100;
-
-    /*
-     * El porcentaje que ese importe representa, para que el detalle pueda
-     * decirlo. Con subtotal cero no hay porcentaje que calcular —dividir daría
-     * infinito— y el descuento tampoco tiene sobre qué aplicarse.
-     */
-    const pctFinal = pidePorMonto
-      ? (subtotal > 0 ? Math.round(descuento / subtotal * 100 * 100) / 100 : 0)
-      : pct;
-
-    const total = subtotal - descuento;
+    const { enrichedItems, subtotal, descuento, pctFinal, total, esMayorista } = await armarVenta({
+      businessId: req.auth.businessId, locationId, items, descuentoPct, descuentoMonto,
+    }, t);
 
 
     // Los recargos y descuentos por medio de pago se calculan sobre el total
@@ -839,7 +984,7 @@ const createSale = async (req, res, next) => {
     // Una cotización tampoco cobra: es un presupuesto. Si llegaran `pagos`
     // se guardarían líneas de cobro sobre plata que nadie entregó.
     const { lineas, recargoPagos, totalCobrado, resumen } =
-      await calcularPagos(esFiado || tipo === 'cotizacion' ? null : pagos, total, req.auth.businessId);
+      await calcularPagos(esFiado || tipo === 'cotizacion' || enEsperaPedida ? null : pagos, total, req.auth.businessId);
 
     /*
      * El número se toma reintentando: dos cajas cobrando a la vez leían el
@@ -878,6 +1023,7 @@ const createSale = async (req, res, next) => {
       // Lo pone `descontarStockVenta` unas líneas más abajo; arranca en false
       // para que el helper sepa que todavía no salió.
       stockDescontado: false,
+      enEspera:    enEsperaPedida,
       cobradoEn:            finalEstado === 'pagado' ? new Date() : null,
       cobradoPorEmployeeId: finalEstado === 'pagado' ? employeeId : null,
       notas,
@@ -932,6 +1078,10 @@ const createSale = async (req, res, next) => {
         confirmarAltaStock,
       });
       altas = r.altas || [];
+    } else if (enEsperaPedida) {
+      // Apartada, no descontada: sale del estante recién al cobrarla.
+      const r = await reservarStockVenta(sale, t, { employeeId, confirmarAltaStock });
+      altas = r.altas || [];
     }
 
     await t.commit();
@@ -943,8 +1093,9 @@ const createSale = async (req, res, next) => {
         { association: 'empleado', attributes: ['id', 'nombre', 'apellido'] },
       ],
     });
-    // Notificaciones (asíncrono, no bloquea la respuesta)
-    notifySaleAsync(sale.id, req.auth.businessId);
+    // Notificaciones (asíncrono, no bloquea la respuesta). Una venta en espera
+    // todavía no se vendió: el aviso sale cuando se cobra.
+    if (!enEsperaPedida) notifySaleAsync(sale.id, req.auth.businessId);
 
     /*
      * El aviso de lo que hubo que dar de alta.
@@ -1045,7 +1196,13 @@ const cobrarSale = async (req, res, next) => {
       // Quién lo cobró, que no siempre es quien vendió: lo fiado lo puede
       // cobrar otro empleado, y el efectivo va a la caja de ese otro.
       cobradoPorEmployeeId: req.auth.employeeId || null,
+      enEspera: false,
     }, { transaction: t });
+
+    // Una venta en espera tiene la mercadería apartada: se suelta justo antes de
+    // descontarla, dentro de la misma transacción. El UPDATE que libera traba la
+    // fila hasta el commit, así que ninguna otra caja puede colarse en el medio.
+    await liberarReservaVenta(sale, t);
 
     // Si la mercadería quedó en el local (una seña, por ejemplo), sale recién
     // ahora. Si ya se la había llevado, el helper no vuelve a descontarla.
@@ -1225,6 +1382,9 @@ const anularSale = async (req, res, next) => {
       }, t);
     }
 
+    // Si estaba en espera, lo apartado vuelve a estar vendible.
+    const libero = await liberarReservaVenta(sale, t);
+
     const devolvio = await devolverStockVenta(sale, t, {
       employeeId: req.auth.employeeId || null,
       motivo: `Anulación venta ${sale.numero}: ${motivo}`.slice(0, 255),
@@ -1232,6 +1392,7 @@ const anularSale = async (req, res, next) => {
 
     await sale.update({
       estado: 'cancelado',
+      enEspera: false,
       saldoPendiente: 0,
       /*
        * La plata deja de figurar como cobrada. Si el arqueo del turno ya se
@@ -1260,9 +1421,171 @@ const anularSale = async (req, res, next) => {
       ok: true,
       venta: full,
       devolvioStock: devolvio,
-      mensaje: devolvio
+      mensaje: libero
+        ? `Venta ${sale.numero} anulada. La mercadería apartada quedó libre.`
+        : devolvio
         ? `Venta ${sale.numero} anulada. La mercadería volvió al stock.`
         : `Venta ${sale.numero} anulada. No había stock que devolver: nunca llegó a descontarse.`,
+    });
+  } catch (error) {
+    await t.rollback().catch(() => {});
+    next(error);
+  }
+};
+
+/*
+ * PUT /api/sales/:numero
+ *
+ * Edita una venta: ítems, cliente, descuento, notas y cobro. El número, el
+ * empleado que vendió y el local NO cambian. Es lo que permite dejar una venta
+ * en espera, retomarla y completarla, y corregir una venta recién cobrada
+ * mientras su caja siga abierta.
+ *
+ * Todo pasa en una transacción, con la venta trabada. El stock no se ajusta con
+ * una cuenta de diferencias sino DESHACIENDO y REHACIENDO con las mismas
+ * funciones de siempre: se suelta lo apartado (o se devuelve lo descontado) y
+ * después se aparta o se descuenta lo nuevo. Como cada paso toma las filas de
+ * stock hasta el commit, nadie puede colarse en el medio, y se reusa tal cual
+ * la regla de faltantes, los packs y los movimientos por línea.
+ *
+ * Los precios los calcula siempre el servidor (`armarVenta`).
+ */
+const editarSale = async (req, res, next) => {
+  const t = await sequelize.transaction();
+  try {
+    const {
+      items, clientId, descuentoPct = 0, descuentoMonto, notas, cobrar, enEspera,
+      confirmarAltaStock = false, version, condicionPago,
+    } = req.body || {};
+
+    if (!version || !Number.isFinite(new Date(version).getTime())) {
+      throw Object.assign(new Error('Falta la versión de la venta que estabas viendo: recargala y volvé a intentar.'), { status: 400 });
+    }
+    if (condicionPago === 'cuenta_corriente') {
+      throw Object.assign(new Error('Una venta no se pasa a fiada desde la edición: anulala y hacela de nuevo.'), { status: 400 });
+    }
+
+    // Sin `include`: FOR UPDATE no se lleva bien con el LEFT JOIN (ver anularSale).
+    const sale = await Sale.findOne({ where: dondeVenta(req), transaction: t, lock: t.LOCK.UPDATE });
+    if (!sale) throw Object.assign(new Error('Venta no encontrada.'), { status: 404 });
+
+    // Trabar el turno de quien cobró serializa esta edición contra el cierre de esa caja.
+    const ctx = await contextoEditabilidad([sale], req.auth, t, { trabarTurnos: true });
+    const motivo = motivoNoEditable(sale, ctx);
+    if (motivo) throw errorNoEditable(motivo, sale, ctx);
+
+    if (new Date(version).getTime() !== new Date(sale.updatedAt).getTime()) {
+      throw Object.assign(
+        new Error('La venta cambió desde que la abriste (otra caja la modificó). Recargala para ver los datos actuales.'),
+        { status: 409, detalles: { codigo: 'VENTA_CAMBIO', version: new Date(sale.updatedAt).toISOString() } },
+      );
+    }
+
+    const editor = req.auth.employeeId || null;
+    // Mismo criterio que al vender o cobrar: la plata y el stock de un empleado van con su turno.
+    if (editor && !(await turnoAbierto(editor, req.auth.businessId, t))) {
+      throw Object.assign(new Error('Necesitás abrir tu turno de caja antes de editar ventas.'), { status: 409 });
+    }
+
+    const eraCobrada = sale.estado === 'pagado';
+    const quedaCobrada = cobrar !== undefined && cobrar !== null;
+    if (eraCobrada && cobrar === undefined) {
+      throw Object.assign(
+        new Error('Decí si la venta sigue cobrada: mandá `cobrar` con los pagos, o `cobrar: null` para dejarla sin cobrar.'),
+        { status: 400 },
+      );
+    }
+    if (quedaCobrada && (typeof cobrar !== 'object' || !Array.isArray(cobrar.pagos) || !cobrar.pagos.length)) {
+      throw Object.assign(new Error('Para cobrar la venta indicá con qué se paga.'), { status: 400 });
+    }
+    /*
+     * Una pendiente vieja (sin reserva) sigue sin apartar nada salvo que lo pidan.
+     * Una cobrada que se deja sin cobrar vuelve a espera: la mercadería queda apartada.
+     */
+    // Pendiente con el stock ya descontado (cotización convertida con el código viejo): la mercadería salió, no se aparta.
+    const yaSalio = sale.stockDescontado && !eraCobrada;
+    const quedaEnEspera = !quedaCobrada && !yaSalio && (Boolean(sale.enEspera) || eraCobrada || enEspera === true);
+
+    if (clientId) await clienteDelNegocio(clientId, req.auth.businessId, t);
+
+    const calc = await armarVenta({
+      businessId: req.auth.businessId, locationId: sale.locationId, items, descuentoPct, descuentoMonto,
+    }, t);
+
+    const itemsViejos = await SaleItem.findAll({ where: { saleId: sale.id }, transaction: t });
+
+    /*
+     * Todas las variantes que se van a tocar, trabadas de una vez y en orden de id.
+     *
+     * Cualquier venta traba `product_variants` antes que `variant_stocks`. Si acá
+     * se soltara primero lo viejo y se trabara lo nuevo a medida que aparece,
+     * dos cajas con las mismas prendas se esperarían en cruz.
+     */
+    const ids = new Set(Object.keys(sale.reservaStock ? JSON.parse(sale.reservaStock) : {}).map(Number));
+    if (sale.stockDescontado) for (const id of (await requerimientos(itemsViejos, t)).keys()) ids.add(id);
+    if (quedaCobrada || quedaEnEspera || yaSalio) for (const id of (await requerimientos(calc.enrichedItems, t)).keys()) ids.add(id);
+    await trabarVariantes([...ids], t);
+
+    const motivoStock = `Edición venta ${sale.numero}`;
+    await liberarReservaVenta(sale, t);
+    if (sale.stockDescontado) await devolverStockVenta(sale, t, { employeeId: editor, motivo: motivoStock });
+
+    // Los movimientos viejos quedan apuntando a líneas que ya no existen: no hay clave foránea y el libro se conserva.
+    await SaleItem.destroy({ where: { saleId: sale.id }, transaction: t });
+    await SaleItem.bulkCreate(calc.enrichedItems.map((i) => ({ ...i, saleId: sale.id })), { transaction: t });
+
+    await SalePayment.destroy({ where: { saleId: sale.id }, transaction: t });
+    const pagos = quedaCobrada ? await calcularPagos(cobrar.pagos, calc.total, req.auth.businessId) : null;
+    if (pagos?.lineas.length) {
+      await SalePayment.bulkCreate(pagos.lineas.map((l) => ({ ...l, saleId: sale.id })), { transaction: t });
+    }
+
+    const ahora = new Date();
+    await sale.update({
+      clientId: clientId === undefined ? sale.clientId : (clientId || null),
+      notas: notas === undefined ? sale.notas : notas,
+      esMayorista: calc.esMayorista,
+      subtotal: calc.subtotal, descuentoPct: calc.pctFinal, descuento: calc.descuento, total: calc.total,
+      estado: quedaCobrada ? 'pagado' : 'pendiente',
+      saldoPendiente: quedaCobrada ? 0 : calc.total,
+      medioPago: quedaCobrada ? (pagos.resumen || null) : null,
+      recargoPagos: quedaCobrada ? pagos.recargoPagos : 0,
+      totalCobrado: quedaCobrada ? pagos.totalCobrado : 0,
+      // Si ya estaba cobrada se queda en el MISMO arqueo: ni la hora ni la caja cambian.
+      ...(eraCobrada && quedaCobrada ? {} : {
+        cobradoEn: quedaCobrada ? ahora : null,
+        cobradoPorEmployeeId: quedaCobrada ? editor : null,
+      }),
+      enEspera: quedaEnEspera,
+      editadaEn: ahora,
+      vecesEditada: (Number(sale.vecesEditada) || 0) + 1,
+    }, { transaction: t });
+
+    let altas = [];
+    if (quedaCobrada || yaSalio) {
+      ({ altas } = await descontarStockVenta(sale, t, {
+        employeeId: editor, motivo: eraCobrada || yaSalio ? motivoStock : `Cobro venta ${sale.numero}`, confirmarAltaStock,
+      }));
+    } else if (quedaEnEspera) {
+      ({ altas } = await reservarStockVenta(sale, t, { employeeId: editor, confirmarAltaStock }));
+    }
+
+    await t.commit();
+
+    if (!eraCobrada && quedaCobrada) notifySaleAsync(sale.id, req.auth.businessId);
+
+    const full = await detalleDeVenta({ id: sale.id }, req.auth);
+    res.json({
+      ...full,
+      ...(altas?.length ? {
+        altaStock: {
+          codigo: 'STOCK_DADO_DE_ALTA',
+          mensaje: altas.length === 1
+            ? `Se dieron de alta ${altas[0].unidades} unidad(es) de ${altas[0].sku} que no estaban cargadas.`
+            : `Se dieron de alta unidades de ${altas.length} artículos que no estaban cargados.`,
+          altas,
+        },
+      } : {}),
     });
   } catch (error) {
     await t.rollback().catch(() => {});
@@ -1412,6 +1735,6 @@ const downloadTicket = async (req, res, next) => {
   } catch (error) { next(error); }
 };
 
-module.exports = { getSales, getSale, createSale, cobrarSale, updateSaleStatus, anularSale, convertQuoteToSale, downloadTicket,
+module.exports = { getSales, getSale, createSale, editarSale, cobrarSale, updateSaleStatus, anularSale, convertQuoteToSale, downloadTicket,
   // Para scripts/test-avisos-venta.cjs.
   notifySaleAsync };

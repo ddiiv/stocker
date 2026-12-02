@@ -358,6 +358,12 @@ const COLUMNAS_ESPERADAS = {
     stockDescontado:      { type: DataTypes.BOOLEAN, allowNull: true, defaultValue: false },
     cobradoEn:            { type: DataTypes.DATE, allowNull: true },
     cobradoPorEmployeeId: { type: DataTypes.INTEGER, allowNull: true },
+    // Ventas en espera y edición de ventas. Ver el modelo; null cuenta como
+    // false / 0, así que no necesitan relleno.
+    enEspera:     { type: DataTypes.BOOLEAN, allowNull: true, defaultValue: false },
+    reservaStock: { type: DataTypes.TEXT, allowNull: true },
+    editadaEn:    { type: DataTypes.DATE, allowNull: true },
+    vecesEditada: { type: DataTypes.INTEGER, allowNull: true, defaultValue: 0 },
   },
   plans: {
     editadoEn:       { type: DataTypes.DATE, allowNull: true },
