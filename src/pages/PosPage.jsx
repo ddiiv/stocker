@@ -4,7 +4,7 @@ import {
   ScanLine, Camera, Trash2, Plus, Minus, XCircle, ShoppingCart,
   Receipt, Loader2, UserCircle2, UserPlus, NotebookPen, Clock, X,
 } from "lucide-react";
-import { scanProduct } from "../services/productService";
+import { scanProduct, scanLote } from "../services/productService";
 import { createSale, editarSale, getSale, fetchSales, printSaleTicket } from "../services/salesService";
 import { fetchEmployees, fetchLocalesDeVenta } from "../services/employeeService";
 import { fetchClients } from "../services/clientService";
@@ -212,12 +212,9 @@ export default function PosPage() {
     if (!localEfectivo || items.length === 0) return;
     let cancelado = false;
     (async () => {
-      const frescos = await Promise.all(items.map(async (i) => {
-        try {
-          const p = await scanProduct(i.sku, localEfectivo);
-          return { ...i, stock: p.stock, enLocal: p.enLocal };
-        } catch { return i; }
-      }));
+      let lote = new Map();
+      try { lote = await scanLote(items.map((i) => i.id), localEfectivo); } catch { /* queda con lo que tenía */ }
+      const frescos = items.map((i) => (lote.has(i.id) ? { ...i, stock: lote.get(i.id).stock, enLocal: lote.get(i.id).enLocal } : i));
       if (!cancelado) setItems(frescos);
     })();
     return () => { cancelado = true; };
@@ -281,14 +278,11 @@ export default function PosPage() {
      */
     const local = c.locationId || user?.local?.id || null;
     (async () => {
-      const frescos = await Promise.all((c.items || []).map(async (i) => {
-        try {
-          const fresco = await scanProduct(i.sku, local);
-          return { ...i, ...fresco, cantidad: i.cantidad, _precioViejo: i.precioMinorista };
-        } catch {
-          return i;
-        }
-      }));
+      let lote = new Map();
+      try { lote = await scanLote((c.items || []).map((i) => i.id), local); } catch { /* quedan como estaban */ }
+      const frescos = (c.items || []).map((i) => (lote.has(i.id)
+        ? { ...i, ...lote.get(i.id), cantidad: i.cantidad, _precioViejo: i.precioMinorista }
+        : i));
       const cambiaron = frescos.filter(
         (i) => i._precioViejo !== undefined && Number(i._precioViejo) !== Number(i.precioMinorista),
       );
@@ -382,14 +376,12 @@ export default function PosPage() {
         const antes = porVariante.get(it.productVariantId);
         porVariante.set(it.productVariantId, { sku: it.sku, cantidad: (antes?.cantidad || 0) + it.cantidad });
       }
-      const lineas = await Promise.all([...porVariante.values()].map(async (l) => {
-        try {
-          const p = await scanProduct(l.sku, sale.locationId);
-          return { ...p, cantidad: l.cantidad };
-        } catch {
-          throw new Error(`No se pudo cargar el artículo ${l.sku}: anulá la venta y hacela de nuevo.`);
-        }
-      }));
+      // Todas las prendas en un pedido: de a una, una venta grande chocaba con el freno de ráfagas.
+      const lote = await scanLote([...porVariante.keys()], sale.locationId);
+      const lineas = [...porVariante.entries()].map(([id, l]) => {
+        if (!lote.has(id)) throw new Error(`El artículo ${l.sku} ya no existe en el catálogo: anulá la venta y hacela de nuevo.`);
+        return { ...lote.get(id), cantidad: l.cantidad };
+      });
       if (mi !== entradaId.current) return;
 
       const conDescuento = Number(sale.descuento) > 0;
@@ -446,12 +438,11 @@ export default function PosPage() {
     // Pasó tiempo: los precios del carrito apartado se piden de nuevo, sumando
     // sobre lo que haya ahora para no pisar lo que se escanee mientras tanto.
     const local = c.locationId || user?.local?.id || null;
-    (c.items || []).forEach(async (i) => {
-      try {
-        const f = await scanProduct(i.sku, local);
-        setItems((prev) => prev.map((x) => (x.id === i.id ? { ...x, ...f, cantidad: x.cantidad } : x)));
-      } catch { /* queda con lo que tenía */ }
-    });
+    (async () => {
+      let lote = new Map();
+      try { lote = await scanLote((c.items || []).map((i) => i.id), local); } catch { return; /* quedan con lo que tenían */ }
+      setItems((prev) => prev.map((x) => (lote.has(x.id) ? { ...x, ...lote.get(x.id), cantidad: x.cantidad } : x)));
+    })();
   }
 
   const salirDeEdicion = () => setSearchParams({}, { replace: true });

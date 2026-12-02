@@ -184,6 +184,12 @@ export async function importProductsExcel(file) {
 }
 
 /** Identifica un producto por el código que devuelve el lector de barras. */
+/** Muchas prendas en un pedido (por id de variante). Devuelve un Map id → fila, con el mismo formato que scanProduct. */
+export async function scanLote(ids, locationId = null) {
+  const { data } = await http.post("/products/scan/lote", { ids, locationId: locationId || null }, { timeout: 60000 });
+  return new Map((data.data || []).map((p) => [p.id, p]));
+}
+
 export async function scanProduct(codigo, locationId = null) {
   const { data } = await http.get(`/products/scan/${encodeURIComponent(codigo)}`, {
     // Con local, la respuesta trae además el stock en ese local: es el que
