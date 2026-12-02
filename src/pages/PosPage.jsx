@@ -728,7 +728,7 @@ export default function PosPage() {
       limpiarVenta();
       setAviso({
         numero: venta.numero,
-        texto: `Venta ${venta.numero} en espera.${venta.altaStock ? ` ${venta.altaStock.mensaje}` : ""}`,
+        texto: `Venta ${venta.numero} en espera.${venta.altaStock ? ` ${venta.altaStock.mensaje}` : ""}${venta.avisosStock?.length ? ` ${venta.avisosStock.join(" ")}` : ""}`,
       });
       cargarEnEspera();
     } catch (e) {
@@ -769,7 +769,7 @@ export default function PosPage() {
       } else {
         setAviso({
           numero: venta.numero,
-          texto: `Venta ${venta.numero} guardada.${venta.altaStock ? ` ${venta.altaStock.mensaje}` : ""}`,
+          texto: `Venta ${venta.numero} guardada.${venta.altaStock ? ` ${venta.altaStock.mensaje}` : ""}${venta.avisosStock?.length ? ` ${venta.avisosStock.join(" ")}` : ""}`,
         });
       }
       salirDeEdicion();
@@ -829,6 +829,13 @@ export default function PosPage() {
           {/* Lo que se dio de alta al confirmar. Se muestra acá y no antes
               porque es el resultado, no una advertencia: el stock ya entró y
               ya salió con la venta. Sirve para que quede claro qué se tocó. */}
+          {/* Prendas que eran la unidad apartada de otra venta o pedido: la venta
+              no se frena (en el local se cobra siempre), pero alguien tiene que avisar. */}
+          {ultimaVenta.avisosStock?.length > 0 && (
+            <div className="mt-4 rounded-md border border-brick-500 bg-brick-50 px-3 py-2 text-left text-xs text-brick-500" role="alert">
+              {ultimaVenta.avisosStock.map((a) => <p key={a}>{a}</p>)}
+            </div>
+          )}
           {altaStock && (
             <div className="mt-4 rounded-md border border-brass-300 bg-brass-50 px-3 py-2 text-left text-xs text-brass-800">
               <p className="font-medium">{altaStock.mensaje}</p>

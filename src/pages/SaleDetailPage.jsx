@@ -139,7 +139,9 @@ export default function SaleDetailPage() {
     setBusy(true); setPayError("");
     let cobrado = false;
     try {
-      await cobrarSale(numero, lineasParaApi(pagos, metodos, aCobrar), { confirmarAltaStock });
+      const cobrada = await cobrarSale(numero, lineasParaApi(pagos, metodos, aCobrar), { confirmarAltaStock });
+      // La prenda era la apartada de otra venta o pedido: se cobró igual, pero hay que avisar.
+      if (cobrada?.avisosStock?.length) window.alert(cobrada.avisosStock.join("\n\n"));
       cobrado = true;
       setPayModal(false);
       setFaltantesServidor(null);

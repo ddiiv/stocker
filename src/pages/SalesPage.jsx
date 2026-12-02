@@ -127,7 +127,9 @@ export default function SalesPage() {
     setBusy(true); setPayError("");
     let cobrado = false;
     try {
-      await cobrarSale(payingSale.numero, lineasParaApi(pagos, metodos, aCobrar));
+      const cobrada = await cobrarSale(payingSale.numero, lineasParaApi(pagos, metodos, aCobrar));
+      // La prenda era la apartada de otra venta o pedido: se cobró igual, pero hay que avisar.
+      if (cobrada?.avisosStock?.length) window.alert(cobrada.avisosStock.join("\n\n"));
       cobrado = true;
       setPayingSale(null);
     } catch (e) {
