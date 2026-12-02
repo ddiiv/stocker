@@ -202,6 +202,8 @@ app.use(cookieParser());
  * Las subidas de archivo no pasan por acá: van por multer, que tiene su propio
  * tope de 10 MB para las planillas de Excel.
  */
+// Una venta de miles de prendas pesa más de 1 MB (en el local no se frena nunca): sólo estas rutas aceptan más.
+app.use(['/api/sales', '/api/products/scan/lote'], express.json({ limit: '10mb' }));
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 app.use(filtrarCuerpo);

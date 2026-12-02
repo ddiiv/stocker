@@ -665,7 +665,7 @@ const scanLote = async (req, res, next) => {
   try {
     const ids = [...new Set((Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
     if (!ids.length) return res.json({ data: [] });
-    if (ids.length > 1000) return res.status(400).json({ message: 'Como mucho 1000 prendas por pedido.' });
+    if (ids.length > 50000) return res.status(400).json({ message: 'Como mucho 50.000 prendas distintas por pedido.' });
     const variantes = await ProductVariant.findAll({
       where: { id: ids },
       include: [{ model: Product, as: 'producto', required: true, where: { businessId: req.auth.businessId } }],
