@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { Plus, ShoppingCart, CheckCircle2, NotebookPen, Split, Filter, X } from "lucide-react";
+import { Plus, ShoppingCart, CheckCircle2, NotebookPen, Split, Filter, X, Pencil, Clock } from "lucide-react";
 import { fetchSales, cobrarSale } from "../services/salesService";
 import { mensajeDeError } from "../utils/errores";
 import { fetchPaymentMethods } from "../services/paymentMethodService";
@@ -10,12 +10,15 @@ import { PageHeader, EmptyState } from "../components/ui/Layout";
 import Modal from "../components/ui/Modal";
 import { medioPagoBadge } from "../utils/paymentBadge";
 import { rangoDe } from "../utils/periodos";
+import { textoMotivo, rutaEditar } from "../utils/ventaEditable";
+import { useAuth } from "../context/AuthContext";
+import { canEdit } from "../utils/permissions";
 import { FiltroPeriodo, GrupoFiltro, OpcionFiltro, ResumenFiltro, DatoResumen } from "../components/ui/Filtros";
 
+// Las cotizaciones ya no se usan: no hay filtro para verlas.
 const FILTERS = [
   { value: "", label: "Todas" },
-  { value: "venta", label: "Ventas" },
-  { value: "cotizacion", label: "Cotizaciones" },
+  { value: "espera", label: "En espera" },
 ];
 
 
@@ -29,6 +32,8 @@ const ESTADO_BADGE = {
 };
 
 export default function SalesPage() {
+  const { user } = useAuth();
+  const puedeEditar = canEdit(user, "ventas");
   const [sales, setSales] = useState([]);
   const [resumen, setResumen] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -69,7 +74,7 @@ export default function SalesPage() {
     try {
       const { desde, hasta } = rangoDe(periodo);
       const r = await fetchSales({
-        tipo: tipo || undefined,
+        enEspera: tipo === "espera",
         medioPago: medioPago || undefined,
         desde, hasta, page, limit: POR_PAGINA,
       });
@@ -136,7 +141,7 @@ export default function SalesPage() {
   return (
     <div>
       <PageHeader
-        title="Ventas y cotizaciones"
+        title="Ventas"
         subtitle="Historial de operaciones con clientes"
         actions={
           <Link to="/ventas/nueva" className="btn-accent">
@@ -268,7 +273,7 @@ export default function SalesPage() {
             }
           />
         ) : (
-          <EmptyState icon={ShoppingCart} title="Sin operaciones todavía" description="Registrá tu primera venta o cotización." />
+          <EmptyState icon={ShoppingCart} title="Sin ventas todavía" description="Registrá tu primera venta." />
         )
       ) : (
         <>
@@ -329,8 +334,22 @@ export default function SalesPage() {
                   </td>
                   <td className="px-3 py-3">
                     <span className={`badge ${ESTADO_BADGE[s.estado] || "badge-low"}`}>{s.estado}</span>
+                    {s.enEspera && <span className="badge badge-low ml-1"><Clock size={12} /> En espera</span>}
                   </td>
                   <td className="px-3 py-3 text-right">
+                    <div className="flex flex-wrap items-center justify-end gap-1">
+                    {/* Editable: abre el POS con esa venta. Si no, el motivo, para que
+                        nadie tenga que adivinar por qué falta el botón. */}
+                    {puedeEditar && s.editable && (
+                      <Link to={rutaEditar(s.numero)} className="btn-ghost px-2 py-1.5 text-xs">
+                        <Pencil size={14} /> Editar
+                      </Link>
+                    )}
+                    {puedeEditar && !s.editable && s.estado !== "cancelado" && s.motivoNoEditable && (
+                      <span className="block max-w-[160px] text-xs text-ink-500" title={textoMotivo(s.motivoNoEditable)}>
+                        {textoMotivo(s.motivoNoEditable)}
+                      </span>
+                    )}
                     {s.tipo === "venta" && s.estado === "pendiente" && (
                       <button
                         className="btn-ghost px-2 py-1.5 text-xs"
@@ -340,6 +359,7 @@ export default function SalesPage() {
                         <CheckCircle2 size={14} /> Cobrar
                       </button>
                     )}
+                    </div>
                   </td>
                 </tr>
               ))}

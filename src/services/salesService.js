@@ -10,14 +10,18 @@ import { http } from "../lib/http";
  * @param {object} f
  * @param {string} [f.medioPago] id de un medio, "combinado" o "fiado"
  * @param {string} [f.desde] y [f.hasta] en formato YYYY-MM-DD
+ * @param {boolean|number} [f.enEspera] sólo las ventas dejadas en espera
+ * @param {number|string} [f.locationId] sólo las de ese local
  */
-export async function fetchSales({ tipo, estado, medioPago, desde, hasta, page = 1, limit = 50 } = {}) {
+export async function fetchSales({ tipo, estado, medioPago, desde, hasta, enEspera, locationId, page = 1, limit = 50 } = {}) {
   const params = { page, limit };
   if (tipo)       params.tipo       = tipo;
   if (estado)     params.estado     = estado;
   if (medioPago)  params.medioPago  = medioPago;
   if (desde)      params.desde      = desde;
   if (hasta)      params.hasta      = hasta;
+  if (enEspera)   params.enEspera   = 1;
+  if (locationId) params.locationId = locationId;
   const { data } = await http.get("/sales", { params });
   return {
     ventas: data.data || [],
@@ -45,6 +49,16 @@ export async function getSale(numero) {
 
 export async function createSale(payload) {
   const { data } = await http.post("/sales", payload);
+  return data;
+}
+
+/**
+ * Edita una venta: ítems, cliente, descuento, notas y cobro. El número, el
+ * vendedor y el local no cambian. `payload.version` es la que trajo la venta al
+ * leerla: si otra caja la tocó mientras tanto, el servidor responde 409.
+ */
+export async function editarSale(numero, payload) {
+  const { data } = await http.put(`/sales/${ref(numero)}`, payload);
   return data;
 }
 

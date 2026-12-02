@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
-import { ArrowLeft, ReceiptText, CheckCircle2, RefreshCw, Printer, NotebookPen, Ban, UserPlus } from "lucide-react";
+import { ArrowLeft, ReceiptText, CheckCircle2, RefreshCw, Printer, NotebookPen, Ban, UserPlus, Pencil, Clock } from "lucide-react";
 import { getSale, cobrarSale, printSaleTicket, anularSale } from "../services/salesService";
 import { mensajeDeError } from "../utils/errores";
 import { generateInvoiceFromSale } from "../services/invoiceService";
@@ -10,7 +10,10 @@ import { fetchClients } from "../services/clientService";
 import ClienteRapidoModal from "../components/clients/ClienteRapidoModal";
 import PaymentSplit, { lineasParaApi, calcularTotales } from "../components/sales/PaymentSplit";
 import { medioPagoBadge } from "../utils/paymentBadge";
-import { formatCurrency, formatDate } from "../utils/formatters";
+import { formatCurrency, formatDate, formatDateTime } from "../utils/formatters";
+import { textoMotivo, rutaEditar } from "../utils/ventaEditable";
+import { useAuth } from "../context/AuthContext";
+import { canEdit } from "../utils/permissions";
 import { Card, PageHeader } from "../components/ui/Layout";
 import Modal from "../components/ui/Modal";
 import ModalStockFaltante from "../components/sales/ModalStockFaltante";
@@ -21,6 +24,8 @@ export default function SaleDetailPage() {
   // La URL lleva el número de comprobante, no el id de la base.
   const { numero } = useParams();
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const puedeEditar = canEdit(user, "ventas");
   const [sale, setSale] = useState(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -218,6 +223,8 @@ export default function SaleDetailPage() {
      */
     const vuelve = esCotizacion
       ? "Es un presupuesto: no movió stock ni plata. Queda anulado y nada más."
+      : sale.enEspera
+        ? "La mercadería apartada queda libre."
       : sale.stockDescontado
         ? "La mercadería vuelve al stock del local."
         : "No hay stock que devolver: en esta venta nunca llegó a descontarse.";
@@ -263,6 +270,7 @@ export default function SaleDetailPage() {
           <div className="flex items-center gap-2 flex-wrap">
             <span className={`badge ${ESTADO_BADGE[sale.estado]}`}>{sale.estado}</span>
             {sale.esMayorista && <span className="badge badge-ok">Mayorista</span>}
+            {sale.enEspera && <span className="badge badge-low"><Clock size={12} /> En espera</span>}
             {/* Fiada: hay un cliente que debe esta venta hasta que se cobre. */}
             {sale.condicionPago === "cuenta_corriente" && (
               <span className="badge badge-low"><NotebookPen size={12} /> Fiada</span>
@@ -271,6 +279,14 @@ export default function SaleDetailPage() {
               <button className="btn-accent" onClick={abrirCobro} disabled={busy}>
                 <CheckCircle2 size={15} /> Cobrar {formatCurrency(aCobrar)}
               </button>
+            )}
+            {/* Editable: abre el POS con esta venta. Si no, el motivo al lado,
+                para que nadie tenga que adivinar por qué falta el botón. */}
+            {puedeEditar && sale.editable && (
+              <Link to={rutaEditar(sale.numero)} className="btn-ghost"><Pencil size={15} /> Editar</Link>
+            )}
+            {puedeEditar && !sale.editable && sale.estado !== "cancelado" && sale.motivoNoEditable && (
+              <span className="text-xs text-ink-500">No se puede editar: {textoMotivo(sale.motivoNoEditable)}</span>
             )}
             <button className="btn-ghost" onClick={() => printSaleTicket(sale)} title="Imprimir ticket 80mm"><Printer size={15} /> Ticket</button>
             {sale.tipo === "venta" && sale.estado === "pagado" && !sale.factura && (
@@ -361,6 +377,12 @@ export default function SaleDetailPage() {
               <Field label="Empleado" value={sale.empleado ? `${sale.empleado.nombre} ${sale.empleado.apellido}` : "—"} />
               <Field label="Local" value={sale.local?.nombre || "—"} />
               <Field label="Notas" value={sale.notas || "—"} />
+              {Number(sale.vecesEditada) > 0 && (
+                <Field
+                  label="Modificada"
+                  value={`${sale.vecesEditada} ${Number(sale.vecesEditada) === 1 ? "vez" : "veces"}, última ${formatDateTime(sale.editadaEn)}`}
+                />
+              )}
             </dl>
 
             {/*
@@ -408,7 +430,9 @@ export default function SaleDetailPage() {
             )}
             {!sale.stockDescontado && sale.tipo === "venta" && sale.estado !== "cancelado" && (
               <p className="mt-3 rounded-md bg-paper-100 px-3 py-2 text-xs text-ink-600">
-                La mercadería todavía no salió del stock: sale al cobrar la venta.
+                {sale.enEspera
+                  ? "La mercadería está apartada en el local: sale del stock al cobrar la venta."
+                  : "La mercadería todavía no salió del stock: sale al cobrar la venta."}
               </p>
             )}
           </Card>

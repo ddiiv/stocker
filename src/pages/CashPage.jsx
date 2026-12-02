@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import {
   Wallet, PlayCircle, Lock, ArrowDownCircle, ArrowUpCircle, HandCoins,
   AlertTriangle, CheckCircle2, Clock,
@@ -27,6 +28,8 @@ export default function CashPage() {
   const [estado, setEstado] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  // Ventas en espera que frenan el cierre: el servidor manda cuáles son.
+  const [ventasEnEspera, setVentasEnEspera] = useState(null);
 
   const [modalApertura, setModalApertura] = useState(false);
   const [montoInicial, setMontoInicial] = useState("");
@@ -85,7 +88,7 @@ function mensajeDeCierre(err) {
 
   async function handleCerrar(e) {
     e.preventDefault();
-    setEnviando(true); setError("");
+    setEnviando(true); setError(""); setVentasEnEspera(null);
     try {
       const r = await cerrarTurno({ montoDeclarado: Number(montoDeclarado) || 0, notaCierre });
       /*
@@ -101,7 +104,14 @@ function mensajeDeCierre(err) {
       setModalCierre(false); setMontoDeclarado(""); setNotaCierre("");
       await load();
     } catch (err) {
-      setError(mensajeDeCierre(err));
+      const d = err.response?.data;
+      if (d?.codigo === "TURNO_CON_VENTAS_EN_ESPERA" && Array.isArray(d.ventas)) {
+        // El modal se cierra: la lista con los links a cada venta tiene que verse.
+        setVentasEnEspera({ mensaje: d.message, ventas: d.ventas });
+        setModalCierre(false);
+      } else {
+        setError(mensajeDeCierre(err));
+      }
     } finally { setEnviando(false); }
   }
 
@@ -147,6 +157,19 @@ function mensajeDeCierre(err) {
       />
 
       {error && <p className="mb-4 rounded-md bg-brick-50 px-3 py-2 text-sm text-brick-500">{error}</p>}
+      {ventasEnEspera && (
+        <div className="mb-4 rounded-md bg-brick-50 px-3 py-2 text-sm text-brick-500">
+          <p>{ventasEnEspera.mensaje}</p>
+          <ul className="mt-2 space-y-1">
+            {ventasEnEspera.ventas.map((v) => (
+              <li key={v.numero}>
+                <Link to={`/ventas/${encodeURIComponent(v.numero)}`} className="font-mono font-medium underline">{v.numero}</Link>
+                <span className="ml-2">{formatCurrency(v.total)}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {/* Resultado del último cierre, con el descuadre si lo hubo. */}
       {resultadoCierre && (

@@ -22,7 +22,8 @@ const today = () => new Date().toISOString().slice(0, 10);
 
 export default function NewSalePage() {
   const navigate = useNavigate();
-  const [tipo, setTipo] = useState("venta");
+  // Las cotizaciones ya no se usan: esta pantalla sólo registra ventas.
+  const tipo = "venta";
   const [fecha, setFecha] = useState(today());
   const [items, setItems] = useState([]);
   const [employees, setEmployees] = useState([]);
@@ -217,14 +218,13 @@ export default function NewSalePage() {
           setClientSearch(`${c.nombre} ${c.apellido || ""}`.trim());
         }}
       />
-      <PageHeader title="Nueva venta / cotización" subtitle="Seleccioná los productos, el cliente y el empleado" />
+      <PageHeader title="Nueva venta" subtitle="Seleccioná los productos, el cliente y el empleado" />
       <AvisoError error={error} className="mb-4" />
 
       <div className="grid gap-5 xl:grid-cols-3">
         <div className="space-y-5 xl:col-span-2">
           <Card>
             <div className="mb-4 flex items-center gap-2">
-              <TypeToggle tipo={tipo} setTipo={setTipo} />
               <input type="date" className="input ml-auto w-auto" aria-label="Fecha del comprobante"
                 value={fecha} onChange={(e) => setFecha(e.target.value)} />
             </div>
@@ -529,18 +529,5 @@ export default function NewSalePage() {
         </div>
       </div>
     </form>
-  );
-}
-
-function TypeToggle({ tipo, setTipo }) {
-  return (
-    <div className="flex rounded-lg bg-paper-200 p-1">
-      {[{ v: "venta", label: "Venta" }, { v: "cotizacion", label: "Cotización" }].map((opt) => (
-        <button key={opt.v} type="button" onClick={() => setTipo(opt.v)}
-          className={`rounded px-3 py-1.5 text-xs font-medium transition-colors ${tipo === opt.v ? "bg-ink-950 text-paper-50" : "text-ink-600 hover:bg-paper-200"}`}>
-          {opt.label}
-        </button>
-      ))}
-    </div>
   );
 }

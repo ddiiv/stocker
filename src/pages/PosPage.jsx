@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useNavigate, Link } from "react-router-dom";
+import { useNavigate, Link, useSearchParams } from "react-router-dom";
 import {
   ScanLine, Camera, Trash2, Plus, Minus, XCircle, ShoppingCart,
-  Receipt, Loader2, UserCircle2, UserPlus, NotebookPen,
+  Receipt, Loader2, UserCircle2, UserPlus, NotebookPen, Clock, X,
 } from "lucide-react";
 import { scanProduct } from "../services/productService";
-import { createSale, printSaleTicket } from "../services/salesService";
+import { createSale, editarSale, getSale, fetchSales, printSaleTicket } from "../services/salesService";
 import { fetchEmployees, fetchLocalesDeVenta } from "../services/employeeService";
 import { fetchClients } from "../services/clientService";
 import { fetchPaymentMethods } from "../services/paymentMethodService";
@@ -13,6 +13,7 @@ import { useBarcodeScanner } from "../hooks/useBarcodeScanner";
 import { camaraDisponible } from "../components/scanner/CameraScanner";
 import ScannerVentaCamara from "../components/scanner/ScannerVentaCamara";
 import { formatCurrency } from "../utils/formatters";
+import { textoMotivo, haceCuanto } from "../utils/ventaEditable";
 import { esMayorista as evaluarMayorista, describir as describirRegla, reglaDelLocal } from "../utils/reglaMayorista";
 import { calcularDescuento, descuentoParaApi } from "../utils/descuento";
 import { PageHeader, Card } from "../components/ui/Layout";
@@ -93,6 +94,36 @@ export default function PosPage() {
   const inputRef = useRef(null);
 
   /*
+   * ── Ventas en espera y modo edición ──────────────────────────────
+   *
+   * `?editar=N` es lo que dice que se está editando la venta N: así el botón
+   * "Editar" de Ventas y "Retomar" de la tira son el mismo camino, y el botón
+   * "atrás" del navegador sale de la edición.
+   *
+   * `edicion` es la venta ya cargada; mientras hay `?editar` y todavía no hay
+   * `edicion`, la pantalla está cargándola (o dijo por qué no se puede).
+   */
+  const [searchParams, setSearchParams] = useSearchParams();
+  const editarParam = searchParams.get("editar");
+  const [edicion, setEdicion] = useState(null);
+  // Hasta que `edicion` se limpia, aunque `?editar` ya no esté: ese render de
+  // más no puede guardar el carrito de la venta editada como si fuera el nuevo.
+  const editando = Boolean(editarParam || edicion);
+  const [errorEdicion, setErrorEdicion] = useState("");
+  // La venta cambió en otra caja mientras se editaba: ofrece recargarla.
+  const [cambio, setCambio] = useState(false);
+  const [notas, setNotas] = useState("");
+  const [listaEspera, setListaEspera] = useState({ ventas: [], total: 0 });
+  const [aviso, setAviso] = useState(null);
+  // El carrito de la venta nueva, mientras dura la edición (ver más abajo).
+  const carritoAparte = useRef(null);
+  const hayAparte = useRef(false);
+  // Qué reintenta el modal de faltantes al confirmar: cobrar, apartar o guardar.
+  const accionStock = useRef(null);
+  // Descarta la respuesta de una carga de edición que ya no es la vigente.
+  const entradaId = useRef(0);
+
+  /*
    * Escanear con la cámara del teléfono.
    *
    * El mostrador tiene lector USB, pero el resto del negocio no: una feria, un
@@ -148,7 +179,8 @@ export default function PosPage() {
       .then((m) => {
         setMetodos(m);
         // Arranca con una sola línea: el medio por defecto cubre todo.
-        if (m.length) setPagos([{ paymentMethodId: m[0].id, monto: 0, ajusteManual: "" }]);
+        // Funcional: si una edición ya cargó los cobros de la venta, no se pisan.
+        if (m.length) setPagos((prev) => (prev.length ? prev : [{ paymentMethodId: m[0].id, monto: 0, ajusteManual: "" }]));
       })
       .catch(() => {});
     inputRef.current?.focus();
@@ -162,6 +194,17 @@ export default function PosPage() {
    * la otra sucursal.
    */
   const localEfectivo = puedeElegirVendedor ? locationId : (user?.local?.id || "");
+
+  // La tira "En espera": las ventas dejadas en espera en este local. Se pide al
+  // montar, al cambiar de local y después de cada guardado.
+  const cargarEnEspera = useCallback(async () => {
+    if (!localEfectivo) { setListaEspera({ ventas: [], total: 0 }); return; }
+    try {
+      const r = await fetchSales({ enEspera: 1, locationId: localEfectivo, limit: 20 });
+      setListaEspera({ ventas: r.ventas, total: r.total });
+    } catch { /* la tira es una ayuda: si falla no frena la venta */ }
+  }, [localEfectivo]);
+  useEffect(() => { cargarEnEspera(); }, [cargarEnEspera]);
 
   // Cambiar de local cambia el stock disponible de todo lo que ya está en el
   // carrito, así que hay que volver a preguntarlo.
@@ -207,6 +250,12 @@ export default function PosPage() {
   useEffect(() => {
     const guardado = leerCarrito(user);
     restaurado.current = true;
+    // Se entró directo a editar una venta: el carrito guardado no se carga, se
+    // aparta para devolverlo al salir de la edición.
+    if (editarParam) {
+      if (guardado) { carritoAparte.current = guardado.carrito; hayAparte.current = true; }
+      return;
+    }
     if (!guardado) return;
 
     const c = guardado.carrito;
@@ -251,11 +300,13 @@ export default function PosPage() {
   }, []);
 
   // Cada cambio se guarda, y guardar además corre el reloj de los 5 minutos.
+  // Editando una venta, el carrito guardado es el de la venta nueva que quedó
+  // apartada: ni se pisa ni se borra (lo mantiene el latido de más abajo).
   useEffect(() => {
-    if (!restaurado.current) return;
+    if (!restaurado.current || editando) return;
     if (items.length) guardarCarrito(user, carritoActual());
     else borrarCarrito();
-  }, [user, carritoActual, items.length]);
+  }, [user, carritoActual, items.length, editando]);
 
   /*
    * El latido, y el guardado al salir.
@@ -266,13 +317,144 @@ export default function PosPage() {
    * cuando arranca de verdad la cuenta.
    */
   useEffect(() => {
-    if (!items.length) return undefined;
+    if (!items.length || editando) return undefined;
     const id = setInterval(() => guardarCarrito(user, carritoActual()), LATIDO_MS);
     return () => {
       clearInterval(id);
       guardarCarrito(user, carritoActual());
     };
-  }, [user, carritoActual, items.length]);
+  }, [user, carritoActual, items.length, editando]);
+
+  /*
+   * ── Entrar y salir de la edición ─────────────────────────────────
+   *
+   * Al entrar, el carrito de la venta nueva se aparta: no se pierde ni se pisa
+   * el guardado. Al salir —por cualquier camino: guardar, "Salir sin guardar",
+   * el botón atrás— el efecto ve que ya no hay `?editar` y lo devuelve.
+   */
+  useEffect(() => {
+    if (!editarParam) {
+      if (hayAparte.current) restaurarAparte();
+      return;
+    }
+    if (!hayAparte.current) {
+      carritoAparte.current = { ...carritoActual(), descuentoModo, descuentoValor };
+      hayAparte.current = true;
+    }
+    entrarEdicion(editarParam);
+    // Sólo cuando cambia la venta que se edita; el resto se lee al momento.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editarParam]);
+
+  // El carrito apartado sigue "vivo" para el vencimiento de los 5 minutos: sin
+  // este latido se vencería mientras la persona edita una venta larga.
+  useEffect(() => {
+    if (!editarParam) return undefined;
+    const guardar = () => {
+      if (carritoAparte.current?.items?.length) guardarCarrito(user, carritoAparte.current);
+    };
+    guardar();
+    const id = setInterval(guardar, LATIDO_MS);
+    return () => { clearInterval(id); guardar(); };
+  }, [editarParam, user]);
+
+  /*
+   * Carga la venta en el POS. Las líneas se piden de nuevo con `scanProduct`
+   * —con el local de la venta— para tener precios de hoy y stock del local, y
+   * se suman por variante: si la venta tenía la misma prenda en dos líneas,
+   * acá es una sola.
+   */
+  async function entrarEdicion(numero) {
+    const mi = ++entradaId.current;
+    setEdicion(null); setErrorEdicion(""); setCambio(false); setError(""); setAviso(null);
+    try {
+      const sale = await getSale(numero);
+      if (mi !== entradaId.current) return;
+      if (!sale.editable) {
+        setErrorEdicion(`No se puede editar la venta ${sale.numero}. ${textoMotivo(sale.motivoNoEditable)}`);
+        return;
+      }
+      const porVariante = new Map();
+      for (const it of sale.items || []) {
+        if (!it.productVariantId) {
+          throw new Error(`El artículo ${it.sku} ya no existe en el catálogo: anulá la venta y hacela de nuevo.`);
+        }
+        const antes = porVariante.get(it.productVariantId);
+        porVariante.set(it.productVariantId, { sku: it.sku, cantidad: (antes?.cantidad || 0) + it.cantidad });
+      }
+      const lineas = await Promise.all([...porVariante.values()].map(async (l) => {
+        try {
+          const p = await scanProduct(l.sku, sale.locationId);
+          return { ...p, cantidad: l.cantidad };
+        } catch {
+          throw new Error(`No se pudo cargar el artículo ${l.sku}: anulá la venta y hacela de nuevo.`);
+        }
+      }));
+      if (mi !== entradaId.current) return;
+
+      const conDescuento = Number(sale.descuento) > 0;
+      const delServidor = (sale.pagos || []).filter((p) => p.paymentMethodId).map((p) => ({
+        paymentMethodId: p.paymentMethodId,
+        monto: Number(p.monto),
+        // El ajuste con el que se cobró queda fijo: si no, el servidor aplica el que el medio tiene hoy y el arqueo no cierra.
+        ajusteManual: p.ajustePct == null ? "" : String(Number(p.ajustePct)),
+        businessCuitId: p.businessCuitId ?? "",
+      }));
+      setItems(lineas);
+      setClienteSel(sale.cliente || null);
+      setBuscarCliente("");
+      setCondicionPago("contado");
+      setSeLoLleva(true);
+      setLocationId(sale.locationId ? String(sale.locationId) : "");
+      setDescuentoModo(conDescuento ? "monto" : "pct");
+      setDescuentoValor(conDescuento ? String(Number(sale.descuento)) : "");
+      setNotas(sale.notas || "");
+      if (delServidor.length) setPagos(delServidor);
+      setAvisoCarrito(null);
+      setFaltantesServidor(null);
+      setEdicion({
+        numero: sale.numero,
+        version: sale.version,
+        eraCobrada: sale.estado === "pagado",
+        vecesEditada: Number(sale.vecesEditada) || 0,
+        empleado: sale.empleado || null,
+        local: sale.local || null,
+      });
+    } catch (e) {
+      if (mi !== entradaId.current) return;
+      setErrorEdicion(e.response?.data?.message || e.message || "No se pudo cargar la venta.");
+    }
+  }
+
+  // Devuelve el carrito de la venta nueva y deja el POS como estaba antes de editar.
+  function restaurarAparte() {
+    entradaId.current += 1;
+    const c = carritoAparte.current || {};
+    carritoAparte.current = null;
+    hayAparte.current = false;
+    setEdicion(null); setErrorEdicion(""); setCambio(false); setError(""); setNotas("");
+    setItems(c.items || []);
+    setClienteSel(c.clienteSel || null);
+    setBuscarCliente("");
+    setCondicionPago(c.condicionPago || "contado");
+    setSeLoLleva(c.seLoLleva !== false);
+    setLocationId(c.locationId || (locations.length === 1 ? String(locations[0].id) : ""));
+    setEmployeeId(c.employeeId || "");
+    setDescuentoModo(c.descuentoModo || "pct");
+    setDescuentoValor(c.descuentoValor || "");
+    setPagos(metodos.length ? [{ paymentMethodId: metodos[0].id, monto: 0, ajusteManual: "" }] : []);
+    // Pasó tiempo: los precios del carrito apartado se piden de nuevo, sumando
+    // sobre lo que haya ahora para no pisar lo que se escanee mientras tanto.
+    const local = c.locationId || user?.local?.id || null;
+    (c.items || []).forEach(async (i) => {
+      try {
+        const f = await scanProduct(i.sku, local);
+        setItems((prev) => prev.map((x) => (x.id === i.id ? { ...x, ...f, cantidad: x.cantidad } : x)));
+      } catch { /* queda con lo que tenía */ }
+    });
+  }
+
+  const salirDeEdicion = () => setSearchParams({}, { replace: true });
 
   function vaciarCarrito() {
     setItems([]);
@@ -350,7 +532,7 @@ export default function PosPage() {
    * elegido): eso no es "sin stock", es "no se sabe", y no tiene que disparar
    * la cotización.
    */
-  const faltantes = items.filter(
+  const faltantes = edicion ? [] : items.filter(
     (i) => i.enLocal !== null && i.enLocal !== undefined && i.cantidad > Number(i.enLocal)
   );
   /*
@@ -415,7 +597,7 @@ export default function PosPage() {
    * apuntan a la misma función y una lectura entraría dos veces.
    */
   const { scannerActivo, lecturas } = useBarcodeScanner({
-    onScan: procesarCodigo, activo: !cobrando && !camaraAbierta,
+    onScan: procesarCodigo, activo: !cobrando && !camaraAbierta && !(editarParam && !edicion),
   });
 
   function submitManual(e) {
@@ -444,6 +626,7 @@ export default function PosPage() {
    */
   async function cobrar({ confirmarAltaStock = false } = {}) {
     if (!items.length) return;
+    accionStock.current = cobrar;
     setCobrando(true); setError("");
     try {
       const venta = await createSale({
@@ -466,46 +649,150 @@ export default function PosPage() {
       // Lo que hubo que dar de alta. Se muestra en la pantalla de venta
       // cerrada: es el único momento en que la persona lo va a leer.
       setAltaStock(venta.altaStock || null);
-      setFaltantesServidor(null);
-      setItems([]);
-      setClienteSel(null);
-      setBuscarCliente("");
-      setCondicionPago("contado");
-      setSeLoLleva(true);
-      setAvisoCarrito(null);
-      // El carrito se resolvió: lo guardado ya no sirve para nada.
-      borrarCarrito();
-      if (metodos.length) setPagos([{ paymentMethodId: metodos[0].id, monto: 0, ajusteManual: "" }]);
-      inputRef.current?.focus();
+      limpiarVenta();
     } catch (e) {
-      const msg = e.response?.data?.message || "No se pudo registrar la venta";
-      // Sin turno abierto el backend responde 409: se ofrece el atajo para
-      // abrirlo en vez de dejar al cajero adivinando qué falta.
-      setFaltaTurno(e.response?.status === 409 && /turno de caja/i.test(msg));
-      /*
-       * Falta stock declarado.
-       *
-       * En vez de dejar el error en rojo y a la cajera sin salida, se abre el
-       * modal con la lista y la pregunta. El carrito no se toca: si dice que
-       * no, sigue todo como estaba.
-       *
-       * Se abre sólo si el servidor mandó la lista. Un SIN_STOCK sin faltantes
-       * sería un contrato roto, y mostrar un modal vacío es peor que el error.
-       */
-      const d = e.response?.data;
-      if (d?.codigo === "SIN_STOCK" && d.faltantes?.length) {
-        setFaltantesServidor({
-          faltantes: d.faltantes,
-          puedeConfirmar: d.puedeConfirmar !== false,
-          local: d.local || null,
-        });
-        setError("");
-      } else {
-        setError(msg);
-      }
+      manejarError(e, esFiado ? "fiar" : "cobrar", "No se pudo registrar la venta");
     } finally {
       setCobrando(false);
     }
+  }
+
+  // El mostrador queda listo para la venta que sigue.
+  function limpiarVenta() {
+    setFaltantesServidor(null);
+    setItems([]);
+    setClienteSel(null);
+    setBuscarCliente("");
+    setCondicionPago("contado");
+    setSeLoLleva(true);
+    setAvisoCarrito(null);
+    setDescuentoModo("pct");
+    setDescuentoValor("");
+    // El carrito se resolvió: lo guardado ya no sirve para nada.
+    borrarCarrito();
+    if (metodos.length) setPagos([{ paymentMethodId: metodos[0].id, monto: 0, ajusteManual: "" }]);
+    inputRef.current?.focus();
+  }
+
+  /*
+   * Lo que el servidor contestó, dicho en pantalla.
+   *
+   * Sin turno abierto el backend responde 409: se ofrece el atajo para abrirlo
+   * en vez de dejar al cajero adivinando qué falta.
+   *
+   * Falta stock declarado: en vez de dejar el error en rojo y a la cajera sin
+   * salida, se abre el modal con la lista y la pregunta. El carrito no se toca:
+   * si dice que no, sigue todo como estaba. Se abre sólo si el servidor mandó la
+   * lista: un SIN_STOCK sin faltantes sería un contrato roto, y mostrar un modal
+   * vacío es peor que el error.
+   */
+  function manejarError(e, accion, fallback) {
+    const d = e.response?.data;
+    const msg = d?.message || fallback;
+    setFaltaTurno(e.response?.status === 409 && /turno de caja/i.test(msg));
+    setCambio(d?.codigo === "VENTA_CAMBIO");
+    if (d?.codigo === "SIN_STOCK" && d.faltantes?.length) {
+      setFaltantesServidor({
+        faltantes: d.faltantes,
+        puedeConfirmar: d.puedeConfirmar !== false,
+        local: d.local || null,
+        accion,
+      });
+      setError("");
+    } else {
+      setError(msg);
+    }
+  }
+
+  /*
+   * Dejar la venta en espera: queda registrada con su número, la mercadería
+   * apartada en el local, y el mostrador libre para el cliente que sigue.
+   */
+  async function dejarEnEspera({ confirmarAltaStock = false } = {}) {
+    if (!items.length) return;
+    accionStock.current = dejarEnEspera;
+    setCobrando(true); setError(""); setFaltaTurno(false);
+    try {
+      const venta = await createSale({
+        tipo: "venta",
+        enEspera: true,
+        confirmarAltaStock,
+        fecha: new Date().toISOString().slice(0, 10),
+        clientId: clientId ? Number(clientId) : null,
+        locationId: locationId || null,
+        employeeId: employeeId || null,
+        condicionPago: "contado",
+        items: items.map((i) => ({ productVariantId: i.id, cantidad: i.cantidad })),
+        ...descuentoParaApi(descuentoModo, descuentoValor, subtotal),
+      });
+      limpiarVenta();
+      setAviso({
+        numero: venta.numero,
+        texto: `Venta ${venta.numero} en espera.${venta.altaStock ? ` ${venta.altaStock.mensaje}` : ""}`,
+      });
+      cargarEnEspera();
+    } catch (e) {
+      manejarError(e, "apartar", "No se pudo dejar la venta en espera");
+    } finally {
+      setCobrando(false);
+    }
+  }
+
+  /*
+   * Guardar la venta que se está editando.
+   *
+   * `modo` "cobrar" manda los cobros (cobra una pendiente, o reemplaza los de
+   * una cobrada); "espera" manda `cobrar: null` (la deja o la vuelve a dejar
+   * sin cobrar, con la mercadería apartada). El precio nunca viaja: lo calcula
+   * el servidor.
+   */
+  async function guardar(modo, { confirmarAltaStock = false } = {}) {
+    if (!edicion || !items.length) return;
+    accionStock.current = (o) => guardar(modo, o);
+    setCobrando(true); setError(""); setCambio(false); setFaltaTurno(false);
+    try {
+      const venta = await editarSale(edicion.numero, {
+        version: edicion.version,
+        items: items.map((i) => ({ productVariantId: i.id, cantidad: i.cantidad })),
+        clientId: clientId ? Number(clientId) : null,
+        ...descuentoParaApi(descuentoModo, descuentoValor, subtotal),
+        notas: notas.trim(),
+        cobrar: modo === "cobrar" ? { pagos: lineasParaApi(pagos, metodos, total) } : null,
+        ...(modo === "espera" ? { enEspera: true } : {}),
+        confirmarAltaStock,
+      });
+      setFaltantesServidor(null);
+      if (modo === "cobrar" && !edicion.eraCobrada) {
+        // Se cobró una venta que estaba pendiente: es una venta cerrada más.
+        setUltimaVenta(venta);
+        setAltaStock(venta.altaStock || null);
+      } else {
+        setAviso({
+          numero: venta.numero,
+          texto: `Venta ${venta.numero} guardada.${venta.altaStock ? ` ${venta.altaStock.mensaje}` : ""}`,
+        });
+      }
+      salirDeEdicion();
+      cargarEnEspera();
+    } catch (e) {
+      manejarError(e, modo === "cobrar" ? "cobrar" : "apartar", "No se pudo guardar la venta");
+    } finally {
+      setCobrando(false);
+    }
+  }
+
+  function dejarSinCobrar() {
+    if (!window.confirm(
+      `La venta ${edicion.numero} va a quedar sin cobrar y en espera: se borran sus cobros y la mercadería vuelve a quedar apartada. ¿Seguís?`,
+    )) return;
+    guardar("espera");
+  }
+
+  function retomar(numero) {
+    if (editarParam && editarParam !== numero && !window.confirm(
+      `Estás editando la venta ${edicion?.numero || editarParam}. ¿Salir sin guardar y retomar la ${numero}?`,
+    )) return;
+    setSearchParams({ editar: numero });
   }
 
   // ── Pantalla de venta cerrada ───────────────────────────────────
@@ -574,9 +861,81 @@ export default function PosPage() {
     );
   }
 
+  // Se pidió editar una venta y todavía no está cargada (o no se puede).
+  if (editarParam && !edicion) {
+    return (
+      <div>
+        <PageHeader title="Punto de venta" subtitle={`Editando la venta ${editarParam}`} />
+        {errorEdicion ? (
+          <Card className="mx-auto max-w-md">
+            <p className="text-sm text-brick-500">{errorEdicion}</p>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <button className="btn-accent" onClick={salirDeEdicion}>Volver al punto de venta</button>
+              <button className="btn-ghost" onClick={() => entrarEdicion(editarParam)}>Reintentar</button>
+            </div>
+          </Card>
+        ) : (
+          <div className="card h-40 animate-pulse bg-paper-200/60" aria-label="Cargando la venta" />
+        )}
+      </div>
+    );
+  }
+
+  // Sin la que se está editando: ya está en pantalla.
+  const esperaVisible = listaEspera.ventas.filter((v) => v.numero !== edicion?.numero);
+  const cantidadEspera = listaEspera.total - (listaEspera.ventas.length - esperaVisible.length);
+
   return (
     <div>
       <PageHeader title="Punto de venta" subtitle="Escaneá los productos y cobrá" />
+
+      {edicion && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-brass-300 bg-brass-50 px-3 py-2 text-sm text-brass-800">
+          <p>
+            <span className="font-semibold">Editando venta {edicion.numero}</span>
+            {edicion.eraCobrada ? " · cobrada" : " · en espera"}
+            {edicion.vecesEditada > 0 && ` · modificada ${edicion.vecesEditada} ${edicion.vecesEditada === 1 ? "vez" : "veces"}`}
+          </p>
+          <button type="button" className="btn-ghost text-xs" onClick={salirDeEdicion} disabled={cobrando}>
+            <X size={13} /> Salir sin guardar
+          </button>
+        </div>
+      )}
+
+      {aviso && (
+        <div className="mb-4 flex items-start justify-between gap-3 rounded-xl bg-teal-50 px-3 py-2 text-sm text-teal-700">
+          <p>
+            {aviso.texto}{" "}
+            <Link to={`/ventas/${encodeURIComponent(aviso.numero)}`} className="font-medium underline">Ver detalle</Link>
+          </p>
+          <button type="button" className="shrink-0 font-medium underline" onClick={() => setAviso(null)}>Ok</button>
+        </div>
+      )}
+
+      {/* Las ventas que otros clientes dejaron esperando en este local. */}
+      {cantidadEspera > 0 && (
+        <div className="mb-4">
+          <p className="mb-2 flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-ink-600">
+            <Clock size={13} /> En espera ({cantidadEspera})
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {esperaVisible.map((v) => (
+              <div key={v.id} className="flex min-w-[220px] flex-1 items-center justify-between gap-2 rounded-xl border border-line bg-paper-100 px-3 py-2">
+                <div className="min-w-0 text-xs">
+                  <p className="font-mono font-medium text-ink-900">{v.numero}</p>
+                  <p className="truncate text-ink-600">
+                    {v.cliente ? `${v.cliente.nombre} ${v.cliente.apellido || ""}`.trim() : "Consumidor final"}
+                    {" · "}{formatCurrency(v.total)}{" · "}{haceCuanto(v.createdAt)}
+                  </p>
+                </div>
+                <button type="button" className="btn-accent shrink-0 px-2.5 py-1 text-xs" disabled={cobrando} onClick={() => retomar(v.numero)}>
+                  Retomar
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Que el carrito reaparezca sin decir nada es peor que perderlo: la
           cajera no sabe si es de ella, de hace un minuto o de hace una hora, y
@@ -628,8 +987,8 @@ export default function PosPage() {
         puedeConfirmar={faltantesServidor?.puedeConfirmar !== false}
         local={faltantesServidor?.local}
         confirmando={cobrando}
-        accion={esFiado ? "fiar" : "cobrar"}
-        onConfirmar={() => cobrar({ confirmarAltaStock: true })}
+        accion={faltantesServidor?.accion || "cobrar"}
+        onConfirmar={() => accionStock.current?.({ confirmarAltaStock: true })}
       />
 
       <div className="grid gap-5 xl:grid-cols-3">
@@ -682,6 +1041,11 @@ export default function PosPage() {
                     Abrir mi turno de caja
                   </Link>
                 )}
+                {cambio && (
+                  <button type="button" className="ml-5 mt-1 inline-block font-medium underline" onClick={() => entrarEdicion(editarParam)}>
+                    Recargar venta
+                  </button>
+                )}
               </div>
             )}
           </Card>
@@ -722,7 +1086,7 @@ export default function PosPage() {
                             )}
                             {/* El stock del local, que es de donde sale: el total
                                 del negocio haría creer que hay unidades acá. */}
-                            {i.enLocal !== null && i.enLocal !== undefined && i.cantidad > Number(i.enLocal) && (
+                            {!edicion && i.enLocal !== null && i.enLocal !== undefined && i.cantidad > Number(i.enLocal) && (
                               <span className="ml-2 text-brick-500">
                                 Sin stock acá: {i.enLocal}
                                 {Number(i.stock) > Number(i.enLocal) ? ` · ${i.stock} en otros locales` : ""}
@@ -850,8 +1214,9 @@ export default function PosPage() {
           </Card>
 
           <Card>
-            <label className="label">Condición</label>
-            <div className="mb-3 grid grid-cols-2 gap-1 rounded-lg bg-paper-200 p-1">
+            <label className="label">{edicion ? "Cobro" : "Condición"}</label>
+            {/* Fiar no se edita: una venta fiada se anula y se hace de nuevo. */}
+            {!edicion && <div className="mb-3 grid grid-cols-2 gap-1 rounded-lg bg-paper-200 p-1">
               {[
                 { valor: "contado", texto: "Cobra ahora" },
                 { valor: "cuenta_corriente", texto: "Fiado" },
@@ -869,7 +1234,7 @@ export default function PosPage() {
                   {op.texto}
                 </button>
               ))}
-            </div>
+            </div>}
 
             {/*
               Fiando no se elige medio de pago: todavía no se sabe con qué va a
@@ -975,7 +1340,21 @@ export default function PosPage() {
           {/* El empleado vende siempre como él mismo y en su local: el backend
               ignora lo que llegue en el request, así que no se muestran los
               desplegables para no sugerir una elección que no existe. */}
-          {puedeElegirVendedor ? (
+          {edicion ? (
+            // Ni el vendedor ni el local se cambian al editar: se muestran nomás.
+            <Card className="bg-paper-100">
+              <p className="text-xs uppercase tracking-wide text-ink-600">Vendedor</p>
+              <p className="font-medium text-ink-900">
+                {edicion.empleado ? `${edicion.empleado.nombre} ${edicion.empleado.apellido || ""}`.trim() : "Sin asignar"}
+              </p>
+              <p className="mt-2 text-xs uppercase tracking-wide text-ink-600">Local</p>
+              <p className="font-medium text-ink-900">{edicion.local?.nombre || "—"}</p>
+              <label className="mt-3 block">
+                <span className="label">Notas</span>
+                <input className="input" value={notas} maxLength={500} onChange={(e) => setNotas(e.target.value)} />
+              </label>
+            </Card>
+          ) : puedeElegirVendedor ? (
             <Card>
               {/* La etiqueta envuelve al control: así el lector de pantalla
                   anuncia "Vendedor" al llegar al desplegable. Como hermana, la
@@ -1043,14 +1422,36 @@ export default function PosPage() {
           <button
             className="btn-accent w-full justify-center py-3 text-base"
             disabled={!puedeCobrar}
-            onClick={() => cobrar()}
+            onClick={() => (edicion ? guardar("cobrar") : cobrar())}
           >
             {cobrando
-              ? <><Loader2 size={16} className="animate-spin" /> Registrando…</>
+              ? <><Loader2 size={16} className="animate-spin" /> {edicion ? "Guardando…" : "Registrando…"}</>
               : esFiado
                 ? <><NotebookPen size={16} /> Fiar {formatCurrency(totalBoton)}</>
-                : <>Cobrar {formatCurrency(totalBoton)}</>}
+                : edicion?.eraCobrada
+                  ? <>Guardar cambios {formatCurrency(totalBoton)}</>
+                  : <>Cobrar {formatCurrency(totalBoton)}</>}
           </button>
+          {/* En edición: una pendiente se guarda en espera; una cobrada se deja
+              sin cobrar (vuelve a espera). En el mostrador: se deja en espera. */}
+          {edicion ? (
+            <button
+              className="btn-ghost w-full justify-center"
+              disabled={!items.length || cobrando}
+              onClick={edicion.eraCobrada ? dejarSinCobrar : () => guardar("espera")}
+            >
+              {edicion.eraCobrada ? "Dejar sin cobrar" : "Guardar en espera"}
+            </button>
+          ) : (
+            <button
+              className="btn-ghost w-full justify-center"
+              disabled={!items.length || cobrando || !hayLocal || esFiado}
+              title={esFiado ? "Una venta en espera es de contado: no se puede dejar fiada." : undefined}
+              onClick={() => dejarEnEspera()}
+            >
+              <Clock size={15} /> Dejar en espera
+            </button>
+          )}
           {/*
             * Por qué no se puede cobrar todavía.
             *
@@ -1063,7 +1464,7 @@ export default function PosPage() {
               Elegí a qué CUIT entra cada cobro que no va al cajón.
             </p>
           )}
-          {items.length > 0 && (
+          {items.length > 0 && !edicion && (
             <button className="btn-ghost w-full justify-center text-xs text-brick-500" onClick={vaciarCarrito}>
               Vaciar carrito
             </button>

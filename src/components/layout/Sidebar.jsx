@@ -52,7 +52,7 @@ const GRUPOS = [
     items: [
       {
         to: "/ventas",
-        label: "Ventas y cotizaciones",
+        label: "Ventas",
         icon: ShoppingCart,
         permission: "ventas",
         activo: (p) => (p === "/ventas" || p.startsWith("/ventas/")) && p !== "/ventas/pos",

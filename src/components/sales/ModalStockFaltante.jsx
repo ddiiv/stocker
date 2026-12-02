@@ -94,7 +94,7 @@ export default function ModalStockFaltante({
               <PackagePlus size={16} className="mt-0.5 shrink-0 text-ink-600" />
               <span>
                 Si confirmás, se dan de alta <strong>{totalAlta} unidad{totalAlta === 1 ? "" : "es"}</strong>{" "}
-                y enseguida se descuentan con la venta. Queda registrado en Movimientos de stock a tu nombre.
+                {accion === "apartar" ? "y quedan apartadas para esta venta" : "y enseguida se descuentan con la venta"}. Queda registrado en Movimientos de stock a tu nombre.
               </span>
             </p>
             <p className="mt-2 text-xs text-ink-500">
