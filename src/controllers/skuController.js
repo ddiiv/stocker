@@ -8,6 +8,14 @@
 
 const { VariantType } = require('../models');
 const sku = require('../services/skuService');
+const telaSrv = require('../services/telaService');
+
+// Con `tela` (el nombre), el agrupador lleva su código: así el segmento de tela sale de la misma fórmula que el resto.
+async function agrupadorConTela(businessId, agrupador, nombreTela, regla) {
+  const tela = nombreTela ? await telaSrv.porNombre(businessId, nombreTela) : null;
+  if (nombreTela && !tela) { const e = new Error(`La tela "${nombreTela}" no está en el catálogo.`); e.status = 400; throw e; }
+  return tela && String(agrupador).trim() ? sku.conTela(agrupador, tela, regla || await sku.reglaDe(businessId)) : agrupador;
+}
 
 // GET /api/sku/regla
 const getRegla = async (req, res, next) => {
@@ -44,7 +52,8 @@ const putRegla = async (req, res, next) => {
  */
 const vistaPrevia = async (req, res, next) => {
   try {
-    const { agrupador = '', ejes = [], regla } = req.body || {};
+    const { ejes = [], regla, tela } = req.body || {};
+    const agrupador = await agrupadorConTela(req.auth.businessId, req.body?.agrupador ?? '', tela, regla);
     if (!Array.isArray(ejes) || ejes.length > 2) {
       return res.status(400).json({ message: 'Máximo 2 dimensiones de variante.' });
     }
@@ -70,8 +79,9 @@ const vistaPrevia = async (req, res, next) => {
  */
 const sugerir = async (req, res, next) => {
   try {
-    const { agrupador = '', valores = [], exceptoVariantId = null } = req.body || {};
+    const { valores = [], exceptoVariantId = null, tela } = req.body || {};
     const regla = await sku.reglaDe(req.auth.businessId);
+    const agrupador = await agrupadorConTela(req.auth.businessId, req.body?.agrupador ?? '', tela, regla);
     const base = sku.componer({ agrupador, valores, regla });
     const libre = await sku.estaLibre(req.auth.businessId, base, exceptoVariantId);
     const alternativa = libre ? base : await sku.liberar(req.auth.businessId, base, exceptoVariantId);

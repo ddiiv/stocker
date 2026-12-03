@@ -31,6 +31,7 @@ const {
 const { lookupCuit } = require('../controllers/arcaController');
 const arcaConfigCtrl = require('../controllers/arcaConfigController');
 const variantTypeCtrl = require('../controllers/variantTypeController');
+const telaCtrl = require('../controllers/telaController');
 const skuCtrl = require('../controllers/skuController');
 const packCtrl = require('../controllers/packController');
 const businessCuitCtrl = require('../controllers/businessCuitController');
@@ -622,6 +623,10 @@ r.put   ('/catalogo/listas',    requireAuth, requirePermission('stock','editar')
 r.post  ('/variant-types',      requireAuth, requirePermission('stock','editar'), variantTypeCtrl.create);
 r.put   ('/variant-types/:id',  requireAuth, requirePermission('stock','editar'), variantTypeCtrl.update);
 r.delete('/variant-types/:id',  requireAuth, requirePermission('stock','editar'), variantTypeCtrl.remove);
+// Catálogo de telas: no se borran, se desactivan (PUT activo:false).
+r.get   ('/telas',              requireAuth, requirePermission('stock','ver'),    telaCtrl.list);
+r.post  ('/telas',              requireAuth, requirePermission('stock','editar'), telaCtrl.create);
+r.put   ('/telas/:id',          requireAuth, requirePermission('stock','editar'), telaCtrl.update);
 
 // ── WhatsApp test (debug) ─────────────────────────────────────────
 // Manda mensajes reales con las credenciales de Meta compartidas por toda la
@@ -671,6 +676,7 @@ r.get   ('/products/:id',                                 requireAuth, requirePe
 r.post  ('/products',                                     requireAuth, requirePermission('stock','editar'), productCtrl.createProduct);
 r.put   ('/products/:id',                                 requireAuth, requirePermission('stock','editar'), productCtrl.updateProduct);
 r.delete('/products/:id',                                 requireAuth, requirePermission('stock','editar'), productCtrl.deleteProduct);
+r.post  ('/products/:id/otra-tela',                       requireAuth, requirePermission('stock','editar'), productCtrl.crearOtraTela);
 r.post  ('/products/:id/variants',                        requireAuth, requirePermission('stock','editar'), productCtrl.addVariant);
 // Alta por combinatoria desde la tabla maestra de variantes. Sin `confirmar`
 // sólo devuelve el plan, así la pantalla muestra exactamente lo que va a grabar.

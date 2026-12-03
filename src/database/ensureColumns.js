@@ -340,6 +340,8 @@ const COLUMNAS_ESPERADAS = {
     origenProductId: { type: DataTypes.INTEGER, allowNull: true },
     // Qué lleva un combo de productos distintos. Ver el modelo Product.
     definicionCombo: { type: DataTypes.TEXT, allowNull: true },
+    // De qué tela es. Ver el modelo Product.
+    tela: { type: DataTypes.STRING(60), allowNull: true },
   },
 
   sales: {

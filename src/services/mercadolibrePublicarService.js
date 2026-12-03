@@ -273,6 +273,9 @@ function indiceDeFotos(tienda, fotosUrl, { http = axios, esperar = dormir } = {}
 
 // ── La publicación modelo ─────────────────────────────────────────
 
+// Atributos de ML donde puede ir la tela del producto, en orden de preferencia (el primero que tenga la categoría).
+const ATRIBUTOS_TELA = ['FABRIC_TYPE', 'MAIN_MATERIAL'];
+
 // Lo propio de cada variante: se arma aparte, nunca se copia del modelo.
 const ATRIBUTOS_PROPIOS = new Set(['COLOR', 'MAIN_COLOR', 'SIZE', 'SELLER_SKU', 'GTIN', 'SIZE_GRID_ROW_ID', 'SIZE_GRID_ID']);
 
@@ -318,6 +321,14 @@ async function leerModelo(itemId, { headers, http = ml.httpML, mlUserId = null }
     const { data: cat } = await http.get(`${ML_API}/categories/${item.category_id}`, { headers });
     maxFotos = Number(cat.max_pictures_per_item_var || cat.max_pictures_per_item) || TOPE_FOTOS_DEFECTO;
   } catch { /* se queda en el tope por defecto */ }
+  // Si la categoría tiene atributo de tela/material, ahí va la tela del producto. Sin poder leerla, no se manda nada.
+  let atributoTela = null;
+  try {
+    const { data: lista } = await http.get(`${ML_API}/categories/${item.category_id}/attributes`, { headers });
+    const ids = new Map((Array.isArray(lista) ? lista : []).map((a) => [a.id, a]));
+    const id = ATRIBUTOS_TELA.find((x) => ids.has(x));
+    if (id) atributoTela = { id, valores: (ids.get(id).values || []).map((v) => ({ id: String(v.id), name: v.name })) };
+  } catch { /* la tela queda sólo en el título */ }
   const envio = item.shipping || {};
   return {
     itemId: String(item.id || itemId),
@@ -333,6 +344,7 @@ async function leerModelo(itemId, { headers, http = ml.httpML, mlUserId = null }
     tresCuotas: tiene3Cuotas(item),
     genero: atributos.find((a) => a.id === 'GENDER')?.value_name || null,
     atributos,
+    atributoTela,
     envio: { mode: envio.mode || 'me2', logistic_type: envio.logistic_type || null, local_pick_up: envio.local_pick_up ?? null },
     saleTerms: (item.sale_terms || [])
       .filter((t) => TERMINOS_COPIABLES.has(t.id) && (t.value_name != null || t.value_id != null))
@@ -365,6 +377,20 @@ function textoPlano(html) {
   return String(html || '')
     .replace(/<br\s*\/?>/gi, '\n').replace(/<\/p>/gi, '\n').replace(/<[^>]+>/g, '')
     .replace(/&nbsp;/g, ' ').trim().slice(0, 50000);
+}
+
+/*
+ * La tela dentro del título, si no está. Va al final y es lo que se respeta: si
+ * el título pasa del tope se recorta el título, no la tela. Dos telas del mismo
+ * modelo con el mismo título serían la misma publicación para ML.
+ */
+function tituloConTela(titulo, tela) {
+  const t = String(titulo || '').trim().replace(/\s+/g, ' ');
+  const k = (x) => String(x).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  if (!tela || k(t).includes(k(tela))) return t;
+  const cabe = Math.max(TOPE_FAMILY_NAME - tela.length - 1, 1);
+  const corte = t.slice(0, cabe);
+  return `${t.length > cabe ? corte.slice(0, Math.max(corte.lastIndexOf(' '), 1)).trim() : t} ${tela}`;
 }
 
 function recortarFamilyName(nombre) {
@@ -410,7 +436,7 @@ function armarVista({ productos, datos, parametros: params, modelo: elegido, pro
     const avisos = [];
     const existente = propio && !propio.error && propio.familyName ? propio : null;
     // Con publicación propia el título no se elige: tiene que ser el de ella, o ML arma otra familia.
-    const titulo = existente ? existente.familyName : (pedido.familyName || d.titulo);
+    const titulo = existente ? existente.familyName : tituloConTela(pedido.familyName || d.titulo, d.tela);
     const familyName = existente ? existente.familyName : recortarFamilyName(titulo);
     if (existente) {
       avisos.push(`Este producto ya tiene publicación en Mercado Libre ("${existente.familyName}"): las variantes que faltan se suman a esa, con su categoría, ficha y guía de talles.`);
@@ -464,6 +490,7 @@ function armarVista({ productos, datos, parametros: params, modelo: elegido, pro
     return {
       skuAgrupador: pedido.skuAgrupador,
       familyName,
+      tela: d.tela || null,
       guia: guia.accion ? { accion: guia.accion, nombre: guia.nombre, chartId: guia.chartId || null, hash: guia.hash } : null,
       descripcion: pedido.descripcion != null ? textoPlano(pedido.descripcion) : textoPlano(d.descripcion),
       extraPct,
@@ -497,6 +524,17 @@ function armarItem({ modelo, producto, variante }) {
   const llevaCuotas = variante.precio.llevaCuotas;
   const tipo = !llevaCuotas && modelo.tipo === 'gold_pro' ? 'gold_special' : modelo.tipo;
   const atributos = [...modelo.atributos];
+  // La tela del producto pisa la que traiga el modelo (puede ser de otra tela).
+  // Si no se pudo leer la ficha de la categoría, se usa el que el modelo ya trae.
+  const destinoTela = modelo.atributoTela || (() => { const a = modelo.atributos.find((x) => ATRIBUTOS_TELA.includes(x.id)); return a && { id: a.id, valores: [] }; })();
+  if (producto.tela && destinoTela) {
+    const { id, valores } = destinoTela;
+    const k = (x) => String(x ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+    const valor = valores.find((v) => k(v.name) === k(producto.tela));
+    const i = atributos.findIndex((a) => a.id === id);
+    if (i >= 0) atributos.splice(i, 1);
+    atributos.push(valor ? { id, value_id: valor.id, value_name: valor.name } : { id, value_name: producto.tela });
+  }
   // Si la publicación ya tiene ese color, el MISMO valor de ML: con otro nombre ("Azul" y "Azul marino") ML lo muestra como otro color.
   if (variante.colorMl) atributos.push({ ...variante.colorMl });
   else if (variante.color) atributos.push({ id: 'COLOR', value_name: String(variante.color) });
@@ -925,7 +963,7 @@ async function datosDeStocker(businessId, skus) {
   for (const v of variantes) {
     const prod = v.producto;
     if (!datos.has(prod.skuAgrupador)) {
-      datos.set(prod.skuAgrupador, { titulo: prod.titulo, descripcion: prod.descripcion, costo: prod.costo, genero: prod.genero, variantes: [] });
+      datos.set(prod.skuAgrupador, { titulo: prod.titulo, descripcion: prod.descripcion, costo: prod.costo, genero: prod.genero, tela: prod.tela, variantes: [] });
     }
     const { color, talle } = ejesDe(v);
     datos.get(prod.skuAgrupador).variantes.push({

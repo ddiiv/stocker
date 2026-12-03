@@ -1013,6 +1013,7 @@ async function coberturaMl(businessId) {
         sku: padre.skuAgrupador || padre.sku,
         titulo: padre.titulo,
         categoria: padre.categoria || null,
+        tela: padre.tela || null,
         variantes: [],
       });
     }

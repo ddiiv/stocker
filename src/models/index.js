@@ -1063,6 +1063,17 @@ const VariantType = db.define('VariantType', {
   },
 }, { tableName: 'variant_types' });
 
+// ─── Tela (catálogo de telas del negocio) ────────────────────────
+// `codigo` (2 a 4 letras o números) es el segmento que lleva el SKU de los
+// productos nuevos. Único por negocio, lo valida el controlador.
+const Tela = db.define('Tela', {
+  id:         { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
+  businessId: { type: DataTypes.INTEGER, allowNull: false },
+  nombre:     { type: DataTypes.STRING(60), allowNull: false },
+  codigo:     { type: DataTypes.STRING(4), allowNull: false },
+  activo:     { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
+}, { tableName: 'telas' });
+
 // ─── PasswordResetCode (recuperación de contraseña) ─────────────
 const PasswordResetCode = db.define('PasswordResetCode', {
   id:           { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
@@ -1364,6 +1375,13 @@ const Product = db.define('Product', {
   modelo:             { type: DataTypes.STRING(80) },
   categoria:          { type: DataTypes.STRING(80) },
   genero:             { type: DataTypes.STRING(40) },
+  /*
+   * De qué tela es (frizada, rústica…). Texto del catálogo `telas`, para que no
+   * haya "Frizado", "frizada" y "FRIZ". Una misma prenda en dos telas son DOS
+   * productos con su stock, precio y publicación de Mercado Libre: mezclarlos
+   * mandó tela de verano a una publicación de invierno. Nulo en lo viejo.
+   */
+  tela:               { type: DataTypes.STRING(60), allowNull: true },
   activo:             { type: DataTypes.BOOLEAN, defaultValue: true },
   fechaActualizacion: { type: DataTypes.DATE, defaultValue: DataTypes.NOW },
   /*
@@ -2443,6 +2461,8 @@ BusinessArcaConfig.belongsTo(Business, { foreignKey: 'businessId' });
 
 Business.hasMany(VariantType, { foreignKey: 'businessId', as: 'variantTypes', onDelete: 'CASCADE' });
 VariantType.belongsTo(Business, { foreignKey: 'businessId' });
+Business.hasMany(Tela, { foreignKey: 'businessId', as: 'telas', onDelete: 'CASCADE' });
+Tela.belongsTo(Business, { foreignKey: 'businessId' });
 
 Employee.hasMany(EmployeeSession, { foreignKey: 'employeeId', as: 'sesiones', onDelete: 'CASCADE' });
 EmployeeSession.belongsTo(Employee, { foreignKey: 'employeeId' });
@@ -2650,7 +2670,7 @@ module.exports = {
   IntegracionExterna, SolicitudMayorista, SolicitudMayoristaItem, CotizacionDesarrollo,
   db,
   Plan, Subscription, SubscriptionPayment, PlatformAdmin, PlatformSetting, AuthAttempt,
-  Business, BusinessLocation, BusinessCuit, BusinessArcaConfig, ArcaToken, VariantType, VariantStock,
+  Business, BusinessLocation, BusinessCuit, BusinessArcaConfig, ArcaToken, VariantType, Tela, VariantStock,
   ArcaIntento,
   MercadoLibreAccount,
   MercadoLibreLink, MercadoLibreGuia, MercadoLibreFoto, MercadoLibreMensaje, MercadoLibreReclamo,

@@ -1,6 +1,6 @@
-const { Op, fn, col } = require('sequelize');
+const { Op, fn, col, where: dondeSql } = require('sequelize');
 const sequelize = require('../config/database');
-const { Business, Product, ProductVariant, StockMovement, Employee, BusinessLocation, VariantStock, PrecioCambio, PrecioCambioDetalle } = require('../models');
+const { Business, Tela, Product, ProductVariant, StockMovement, Employee, BusinessLocation, VariantStock, PrecioCambio, PrecioCambioDetalle } = require('../models');
 const { NO_ES_FERIA } = require('../utils/feria');
 const { NO_ES_PACK, productoNoEsPack } = require('../utils/packs');
 const { ilikeOperator, citar } = require('../utils/sqlHelpers');
@@ -9,6 +9,7 @@ const { generarCatalogoXlsx } = require('../services/catalogoService');
 const { exigirCupo } = require('../services/planService');
 const { darDeBaja } = require('../services/bajaVarianteService');
 const skuService = require('../services/skuService');
+const telaSrv = require('../services/telaService');
 const { generarEtiquetas, asignarCodigosInternos, ASIGNAN_CODIGO, TIPOS_CODIGO, digitoEan } = require('../services/labelService');
 const stockService = require('../services/stockService');
 const precioService = require('../services/precioService');
@@ -33,7 +34,7 @@ function soloCampos(body, permitidos) {
 
 // productId nunca: movería la variante a otro producto, incluso de otro negocio.
 const CAMPOS_PRODUCTO = ['sku', 'skuAgrupador', 'titulo', 'descripcion', 'precioMinorista',
-  'precioMayorista', 'costo', 'variantes', 'modelo', 'categoria', 'genero', 'activo'];
+  'precioMayorista', 'costo', 'variantes', 'modelo', 'categoria', 'genero', 'tela', 'activo'];
 const CAMPOS_VARIANTE = ['sku', 'codigoBarras', 'variante1Nombre', 'variante1Valor',
   'variante2Nombre', 'variante2Valor', 'stock', 'stockMinimo', 'activo',
   // Precios propios: null vuelve a heredar el del producto.
@@ -126,7 +127,7 @@ function faltantesDeProducto(cuerpo) {
 // ── GET /api/products ──────────────────────────────────────────────
 const getProducts = async (req, res, next) => {
   try {
-    const { search, categoria, genero, page = 1, limit = 20, feria } = req.query;
+    const { search, categoria, genero, tela, page = 1, limit = 20, feria } = req.query;
     const where = { businessId: req.auth.businessId, activo: true };
     /*
      * Los de feria no se mezclan con el catálogo normal.
@@ -166,6 +167,9 @@ const getProducts = async (req, res, next) => {
     condiciones.push(productoNoEsPack());
     if (categoria) where.categoria = categoria;
     if (genero)    where.genero    = genero;
+    // `sin` = los que todavía no tienen tela cargada (los viejos).
+    if (tela === 'sin') condiciones.push({ [Op.or]: [{ tela: null }, { tela: '' }] });
+    else if (tela) where.tela = tela;
     if (search) {
       const like = ilikeOperator();
       const texto = `%${String(search).trim()}%`;
@@ -200,6 +204,7 @@ const getProducts = async (req, res, next) => {
           { skuAgrupador: { [like]: texto } },
           { categoria: { [like]: texto } },
           { genero: { [like]: texto } },
+          { tela: { [like]: texto } },
           ...(idsPorVariante.length ? [{ id: { [Op.in]: idsPorVariante } }] : []),
         ],
       });
@@ -295,6 +300,7 @@ const buscarVariantes = async (req, res, next) => {
           { variante2Valor: { [like]: texto } },
           { '$producto.titulo$': { [like]: texto } },
           { '$producto.categoria$': { [like]: texto } },
+          { '$producto.tela$': { [like]: texto } },
           { '$producto.skuAgrupador$': { [like]: texto } },
         ],
       };
@@ -341,7 +347,7 @@ const buscarVariantes = async (req, res, next) => {
       include: [{
         model: Product, as: 'producto', required: true,
         where: dondeProducto,
-        attributes: ['id', 'titulo', 'skuAgrupador', 'categoria', 'precioMinorista', 'precioMayorista', 'costo', 'esFeria'],
+        attributes: ['id', 'titulo', 'skuAgrupador', 'categoria', 'tela', 'precioMinorista', 'precioMayorista', 'costo', 'esFeria'],
       }],
       limit,
       subQuery: false,
@@ -363,6 +369,8 @@ const buscarVariantes = async (req, res, next) => {
         titulo: v.producto.titulo,
         skuAgrupador: v.producto.skuAgrupador,
         categoria: v.producto.categoria,
+        // El punto de venta la muestra junto al nombre: dos telas de un mismo modelo no se distinguen por el título.
+        tela: v.producto.tela || null,
         productId: v.producto.id,
         // El punto de venta lo necesita para avisar antes de intentar la venta:
         // un artículo de feria sólo se vende en un puesto de feria.
@@ -408,9 +416,30 @@ const getProduct = async (req, res, next) => {
       include: [{ model: ProductVariant, as: 'productVariants', where: { activo: true }, required: false }],
     });
     if (!product) return res.status(404).json({ message: 'Producto no encontrado.' });
-    res.json(product);
+    res.json({ ...product.toJSON(), hermanos: await hermanosDe(product) });
   } catch (error) { next(error); }
 };
+
+/*
+ * Los otros productos del negocio que son el mismo modelo (misma categoría y
+ * género) en otra tela: "También en: Rústico". Sin modelo cargado no hay
+ * forma de saber qué es hermano de qué, y se devuelve vacío en vez de adivinar
+ * por el título.
+ */
+async function hermanosDe(product) {
+  const modelo = String(product.modelo || '').trim().toLowerCase();
+  if (!modelo) return [];
+  const otros = await Product.findAll({
+    where: {
+      businessId: product.businessId, activo: true, id: { [Op.ne]: product.id },
+      categoria: product.categoria || null, genero: product.genero || null,
+      [Op.and]: [dondeSql(fn('LOWER', col('modelo')), modelo), NO_ES_FERIA, productoNoEsPack()],
+    },
+    attributes: ['id', 'titulo', 'sku', 'skuAgrupador', 'tela'],
+    order: [['titulo', 'ASC']],
+  });
+  return otros.map((p) => ({ id: p.id, titulo: p.titulo, sku: p.sku, skuAgrupador: p.skuAgrupador, tela: p.tela || null }));
+}
 
 // ── GET /api/products/sku/:skuV ─────────────────────────────────────
 const getProductPadreBySkuVariante = async (req, res, next) => {
@@ -429,6 +458,7 @@ const createProduct = async (req, res, next) => {
   const t = await sequelize.transaction();
   try {
     const { sku, skuAgrupador, titulo, descripcion, precioMinorista, precioMayorista, costo, variantes = {}, modelo, categoria, genero } = req.body;
+    const tela = await telaSrv.nombreParaProducto(req.auth.businessId, req.body.tela);
 
     const err = faltantesDeProducto(req.body) || validateVariantes(variantes) || validarPrecios(req.body);
     if (err) { await t.rollback(); return res.status(400).json({ message: err }); }
@@ -453,7 +483,7 @@ const createProduct = async (req, res, next) => {
       businessId: req.auth.businessId,
       sku, skuAgrupador, titulo, descripcion,
       precioMinorista, precioMayorista, costo,
-      variantes, modelo, categoria, genero,
+      variantes, modelo, categoria, genero, tela,
       fechaActualizacion: new Date(),
     }, { transaction: t });
 
@@ -539,15 +569,114 @@ const updateProduct = async (req, res, next) => {
     const err = (variantes ? validateVariantes(variantes) : null) || validarPrecios(req.body);
     if (err) return res.status(400).json({ message: err });
 
+    const valores = { ...soloCampos(req.body, CAMPOS_PRODUCTO), fechaActualizacion: new Date() };
+    if (valores.tela !== undefined) valores.tela = await telaSrv.nombreParaProducto(req.auth.businessId, valores.tela, product.tela);
     await historial.actualizar({
       instancia: product,
-      valores: { ...soloCampos(req.body, CAMPOS_PRODUCTO), fechaActualizacion: new Date() },
+      valores,
       productId: product.id,
       lote: historial.nuevoLote({ businessId: req.auth.businessId, auth: req.auth, origen: 'manual' }),
     });
     const full = await Product.findByPk(product.id, { include: [{ model: ProductVariant, as: 'productVariants', where: { activo: true }, required: false }] });
     res.json(full);
   } catch (error) { next(error); }
+};
+
+/*
+ * El título de la versión en otra tela: si el original nombra su tela se cambia
+ * por la nueva ("Buzo Oslo frizado" → "Buzo Oslo rústico"), y si no, se agrega
+ * al final. Es lo que se ve en el listado, en el punto de venta y en Mercado Libre.
+ */
+function tituloEnTela(titulo, telaVieja, telaNueva) {
+  const t = String(titulo || '').trim();
+  if (telaSrv.clave(t).includes(telaSrv.clave(telaNueva))) return t;
+  if (telaVieja) {
+    const re = new RegExp(telaVieja.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    if (re.test(t)) return t.replace(re, telaNueva);
+  }
+  return `${t} ${telaNueva}`;
+}
+
+/*
+ * ── POST /api/products/:id/otra-tela  { telaId|tela, titulo?, sku?, skuAgrupador? } ──
+ *
+ * "Crear versión en otra tela": el mismo modelo en otra tela es OTRO producto,
+ * con su stock, su precio y su publicación de Mercado Libre. Copia lo que es del
+ * modelo (categoría, género, descripción, precios, costo y las variantes) y nace
+ * con stock 0 y sin publicación vinculada: el stock mezclado no se migra. El SKU
+ * lleva el código de la tela. Si algún SKU ya existe es 409 con el SKU, sin
+ * numerarlo: un "-2" automático escondería que ya había uno.
+ */
+const crearOtraTela = async (req, res, next) => {
+  const t = await sequelize.transaction();
+  const cortar = async (status, message) => { await t.rollback(); return res.status(status).json({ message }); };
+  try {
+    const { businessId } = req.auth;
+    const origen = await Product.findOne({
+      where: { id: req.params.id, businessId, activo: true },
+      include: [{ model: ProductVariant, as: 'productVariants', where: { activo: true }, required: false }],
+      transaction: t,
+    });
+    if (!origen) return cortar(404, 'Producto no encontrado.');
+    if (origen.esFeria || origen.definicionCombo) return cortar(400, 'Un producto de feria o un combo no se duplica en otra tela.');
+
+    const nueva = req.body?.telaId
+      ? await Tela.findOne({ where: { id: Number(req.body.telaId) || 0, businessId }, transaction: t })
+      : await telaSrv.porNombre(businessId, req.body?.tela, t);
+    if (!nueva || !nueva.activo) return cortar(400, 'Elegí una tela del catálogo (activa).');
+    if (telaSrv.clave(origen.tela) === telaSrv.clave(nueva.nombre)) return cortar(409, `Este producto ya es de tela ${nueva.nombre}.`);
+
+    const regla = await skuService.reglaDe(businessId);
+    // Si el original ya lleva su código de tela en el SKU, se cambia en vez de apilar "-FR-RU".
+    const vieja = origen.tela ? await telaSrv.porNombre(businessId, origen.tela, t) : null;
+    const sinTelaVieja = (sku) => {
+      const fin = vieja ? `${regla.separadorAgrupador}${vieja.codigo}` : null;
+      return fin && String(sku).toUpperCase().endsWith(fin) ? String(sku).slice(0, -fin.length) : sku;
+    };
+    const titulo = String(req.body?.titulo || '').trim() || tituloEnTela(origen.titulo, origen.tela, nueva.nombre);
+    const sku = String(req.body?.sku || '').trim() || skuService.conTela(sinTelaVieja(origen.sku), nueva, regla);
+    const skuAgrupador = String(req.body?.skuAgrupador || '').trim() || skuService.conTela(sinTelaVieja(origen.skuAgrupador), nueva, regla);
+    if (titulo.length > 200) return cortar(400, 'El título pasa de 200 caracteres.');
+    if (sku.length > 80 || skuAgrupador.length > 80) return cortar(400, 'El SKU pasa de 80 caracteres: indicá uno más corto.');
+
+    if (await Product.count({ where: { businessId, sku }, transaction: t })) return cortar(409, `Ya tenés un producto con el SKU ${sku}.`);
+
+    // Mismas variantes (color/talle), con el SKU nuevo según la regla del negocio. Un pack se arma aparte.
+    const aCrear = origen.productVariants.filter((v) => !v.esPack).map((v) => ({
+      origen: v,
+      sku: skuService.componer({
+        agrupador: sku, regla,
+        valores: [{ eje: v.variante1Nombre, valor: v.variante1Valor }, { eje: v.variante2Nombre, valor: v.variante2Valor }].filter((x) => x.eje && x.valor),
+      }),
+    }));
+    const repetido = aCrear.find((x, i) => aCrear.findIndex((y) => y.sku === x.sku) !== i);
+    if (repetido) return cortar(409, `Dos variantes darían el mismo SKU (${repetido.sku}). Revisá las abreviaturas en Stock → Confección de SKU.`);
+    const tomado = aCrear.length ? await ProductVariant.findOne({ where: { businessId, sku: aCrear.map((x) => x.sku) }, transaction: t }) : null;
+    if (tomado) return cortar(409, `Ya existe una variante con el SKU ${tomado.sku}.`);
+
+    await exigirCupo(businessId, 'skus', Math.max(1, aCrear.length));
+
+    const producto = await Product.create({
+      businessId, sku, skuAgrupador, titulo, tela: nueva.nombre,
+      descripcion: origen.descripcion,
+      precioMinorista: origen.precioMinorista, precioMayorista: origen.precioMayorista, costo: origen.costo,
+      variantes: origen.variantes, modelo: origen.modelo, categoria: origen.categoria, genero: origen.genero,
+      fechaActualizacion: new Date(),
+    }, { transaction: t });
+    // Nacen en cero y sin fila de stock por local, igual que en el alta común: la fila se crea en el primer movimiento.
+    for (const { origen: v, sku: skuVariante } of aCrear) {
+      await ProductVariant.create({
+        productId: producto.id, businessId, sku: skuVariante,
+        variante1Nombre: v.variante1Nombre, variante1Valor: v.variante1Valor,
+        variante2Nombre: v.variante2Nombre, variante2Valor: v.variante2Valor,
+        stock: 0, stockMinimo: v.stockMinimo, margenMl: v.margenMl,
+        precioMinorista: v.precioMinorista, precioMayorista: v.precioMayorista, costo: v.costo,
+      }, { transaction: t });
+    }
+    await t.commit();
+    const full = await Product.findByPk(producto.id, { include: [{ model: ProductVariant, as: 'productVariants', where: { activo: true }, required: false }] });
+    res.status(201).json(full);
+  } catch (error) { await t.rollback().catch(() => {}); next(error); }
 };
 
 // ── DELETE /api/products/:id (soft delete) ─────────────────────────
@@ -609,6 +738,7 @@ function filaDeEscaneo(variant, enLocal) {
       codigoBarras: variant.codigoBarras,
       titulo: variant.producto.titulo,
       skuAgrupador: variant.producto.skuAgrupador,
+      tela: variant.producto.tela || null,
       // Lo mira el punto de venta para mostrar el cartel de feria y para no
       // pedir talle ni color, que estos productos no tienen.
       esFeria: Boolean(variant.producto.esFeria),
@@ -2530,4 +2660,4 @@ const stockARegularizar = async (req, res, next) => {
   } catch (error) { next(error); }
 };
 
-module.exports = { ajustesEtiquetas, cambiarAjustesEtiquetas, getProducts, buscarVariantes, stockARegularizar, agregarVariantesMasivo, getProductPadreBySkuVariante, getProduct, createProduct, updateProduct, deleteProduct, addVariant, updateVariant, deleteVariant, adjustStock, getVariantMovements, getStockMovements, getStockPorLocal, getProductosPorLocal, getVariantesPorLocal, transferirStock, getIngresosDelDia, scanLote, ajusteMasivo, preciosMasivo, preciosPorcentaje, preciosHistorial, preciosHistorialDetalle, generarEtiquetasPdf, exportProducts, exportCatalogo, importProducts, scanLookup, scanAdjustStock };
+module.exports = { ajustesEtiquetas, cambiarAjustesEtiquetas, getProducts, buscarVariantes, stockARegularizar, agregarVariantesMasivo, getProductPadreBySkuVariante, getProduct, createProduct, crearOtraTela, updateProduct, deleteProduct, addVariant, updateVariant, deleteVariant, adjustStock, getVariantMovements, getStockMovements, getStockPorLocal, getProductosPorLocal, getVariantesPorLocal, transferirStock, getIngresosDelDia, scanLote, ajusteMasivo, preciosMasivo, preciosPorcentaje, preciosHistorial, preciosHistorialDetalle, generarEtiquetasPdf, exportProducts, exportCatalogo, importProducts, scanLookup, scanAdjustStock };

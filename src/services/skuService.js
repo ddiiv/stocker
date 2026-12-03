@@ -101,6 +101,19 @@ function componer({ agrupador, valores = [], regla }) {
   return `${agrupador || base}${r.separadorAgrupador}${cola}`;
 }
 
+/*
+ * El SKU agrupador con el segmento de tela: "BA-010" + FR → "BA-010-FR".
+ *
+ * Es un valor más del SKU, con el separador de la regla. Va como abreviatura
+ * para que el código (hasta 4 letras) no lo recorte el tope de letras por valor.
+ * Es sólo para productos nuevos: los SKU que ya existen no se tocan.
+ */
+function conTela(agrupador, tela, regla) {
+  const r = reglaCompleta(regla);
+  const abreviaturas = { ...r.abreviaturas, Tela: { [tela.nombre]: tela.codigo } };
+  return componer({ agrupador, valores: [{ eje: 'Tela', valor: tela.nombre }], regla: { ...r, abreviaturas } });
+}
+
 /** La regla de un negocio, ya completada con los valores de fábrica. */
 async function reglaDe(businessId) {
   const b = await Business.findByPk(businessId, { attributes: ['id', 'reglaSku'] });
@@ -240,5 +253,5 @@ async function vistaPrevia({ businessId, agrupador, ejes = [], regla }) {
 
 module.exports = {
   REGLA_POR_DEFECTO, reglaCompleta, normalizar, codigoDe,
-  componer, reglaDe, guardarRegla, estaLibre, liberar, vistaPrevia,
+  componer, conTela, reglaDe, guardarRegla, estaLibre, liberar, vistaPrevia,
 };

@@ -136,6 +136,7 @@ function filasDeItem(item, cruce) {
       catalogo: Boolean(item.catalog_listing), full: item.shipping?.logistic_type === 'fulfillment',
       link: item.permalink || ml.enlaceDe(item.id),
       productId: variante?.producto?.id ?? null, productoTitulo: variante?.producto?.titulo ?? null,
+      tela: variante?.producto?.tela ?? null,
       productoSku: variante?.producto?.skuAgrupador ?? null, variantId: variante?.id ?? null,
       colorStocker: ejes.color, talleStocker: ejes.talle,
     };
@@ -211,7 +212,7 @@ function problemasDe(filas) {
   return salida;
 }
 
-const buscable = (g) => pub.claveColor([g.nombre, ...g.variantes.flatMap((v) => [v.itemId, v.sku, v.color, v.talle, v.productoTitulo, v.productoSku])].filter(Boolean).join(' '));
+const buscable = (g) => pub.claveColor([g.nombre, ...g.variantes.flatMap((v) => [v.itemId, v.sku, v.color, v.talle, v.productoTitulo, v.productoSku, v.tela])].filter(Boolean).join(' '));
 
 async function leerGrupos(businessId, cuenta, { fresco = false } = {}) {
   const clave = `admin:${businessId}:${cuenta.mlUserId}`;
@@ -312,10 +313,25 @@ async function vincular(businessId, { itemId, mlVariationId = null, variantId, e
   if (idVariacion ? !variaciones.some((v) => String(v.id) === idVariacion) : variaciones.length) {
     throw error400('Esa variación no es de la publicación. Actualizá la lista y probá de nuevo.');
   }
-  const { cruce, destinos } = await leerGrupos(businessId, cuenta, { fresco: true });
+  const { cruce, destinos, grupos } = await leerGrupos(businessId, cuenta, { fresco: true });
   const variante = cruce.variantes.find((v) => v.id === Number(variantId));
   if (!variante) throw error400('Esa variante no está en Stocker (o está dada de baja).');
   const sku = variante.sku;
+  /*
+   * Una publicación es de UNA tela: sumarle una variante de un producto de otra
+   * mandaría tela de verano a una publicación de invierno (reclamo y baja de
+   * exposición). No se confirma: hay que elegir otra publicación. Con tela
+   * vacía en alguno de los dos no se frena, porque los productos viejos se
+   * completan a mano y bloquearlos impediría vincular mientras tanto.
+   */
+  const telaNueva = variante.producto?.tela;
+  // Se mira la familia entera (en User Products cada variante es un ítem y la publicación es el grupo).
+  const otraTela = telaNueva && grupos.find((g) => g.variantes.some((f) => f.itemId === idItem))
+    ?.variantes.find((f) => f.tela && f.variantId !== variante.id && pub.claveColor(f.tela) !== pub.claveColor(telaNueva));
+  if (otraTela) {
+    throw Object.assign(new Error(`Esta publicación es de tela ${otraTela.tela}; este producto es de tela ${telaNueva}.`),
+      { status: 409, detalles: { codigo: 'TELA_DISTINTA', telaPublicacion: otraTela.tela, telaProducto: telaNueva } });
+  }
   const actual = destinos.porSku.get(sku);
   if (!confirmado && actual && !(actual.mlItemId === idItem && String(actual.mlVariationId || '') === String(idVariacion || ''))) {
     throw Object.assign(new Error(`El SKU ${sku} ya está en la publicación ${actual.mlItemId}. Si seguís, el stock se manda a ${idItem} y la otra puede quedar en 0.`),
