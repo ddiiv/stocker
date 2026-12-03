@@ -111,6 +111,15 @@ export async function editarSale(numero, payload) {
   return data;
 }
 
+/**
+ * Cambia SOLO el cliente de una venta (null = consumidor final), también con la caja
+ * cerrada; el servidor deja constancia. `version` es la que trajo la venta al leerla.
+ */
+export async function cambiarClienteSale(numero, clientId, version) {
+  const { data } = await http.patch(`/sales/${ref(numero)}/cliente`, { clientId, version });
+  return data;
+}
+
 export async function updateSaleStatus(numero, estado, medioPago) {
   const { data } = await http.patch(`/sales/${ref(numero)}/estado`, { estado, medioPago });
   return data;

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { ArrowLeft, ReceiptText, CheckCircle2, RefreshCw, Printer, NotebookPen, Ban, UserPlus, Pencil, Clock } from "lucide-react";
-import { getSale, cobrarSale, printSaleTicket, anularSale, nuevaClave } from "../services/salesService";
+import { getSale, cobrarSale, cambiarClienteSale, printSaleTicket, anularSale, nuevaClave } from "../services/salesService";
 import { mensajeDeError } from "../utils/errores";
 import { generateInvoiceFromSale } from "../services/invoiceService";
 import { fetchBusinessCuits } from "../services/businessCuitService";
@@ -11,7 +11,7 @@ import ClienteRapidoModal from "../components/clients/ClienteRapidoModal";
 import PaymentSplit, { lineasParaApi, calcularTotales } from "../components/sales/PaymentSplit";
 import { medioPagoBadge } from "../utils/paymentBadge";
 import { formatCurrency, formatDate, formatDateTime } from "../utils/formatters";
-import { textoMotivo, rutaEditar } from "../utils/ventaEditable";
+import { textoMotivo, textoMotivoCliente, rutaEditar } from "../utils/ventaEditable";
 import { useAuth } from "../context/AuthContext";
 import { canEdit } from "../utils/permissions";
 import { Card, PageHeader } from "../components/ui/Layout";
@@ -37,6 +37,11 @@ export default function SaleDetailPage() {
   const [buscarCliente, setBuscarCliente] = useState("");
   const [clientes, setClientes] = useState([]);
   const [altaCliente, setAltaCliente] = useState(false);
+  // Cambiar el cliente de la venta: reusa el buscador de arriba (nunca está abierto a la vez que la factura).
+  const [clienteModal, setClienteModal] = useState(false);
+  const [clienteError, setClienteError] = useState("");
+  // Desde qué modal se abrió el alta rápida, para volver ahí y saber qué hacer con el cliente creado.
+  const [altaPara, setAltaPara] = useState("factura");
   const [invoiceError, setInvoiceError] = useState("");
   const [businessCuits, setBusinessCuits] = useState([]);
   const [payModal, setPayModal] = useState(false);
@@ -103,6 +108,26 @@ export default function SaleDetailPage() {
     setClienteSel(c);
     setBuscarCliente("");
     setInvoiceForm((f) => ({ ...f, clienteEmail: c?.email || "" }));
+  }
+
+  /*
+   * Cambiar sólo el cliente (también con la caja cerrada). `clienteId` null deja consumidor final.
+   * Manda la versión que se está viendo: si otra caja tocó la venta, el servidor dice 409.
+   */
+  async function guardarCliente(clienteId) {
+    setBusy(true); setClienteError("");
+    try {
+      await cambiarClienteSale(sale.numero, clienteId, sale.version);
+      setClienteModal(false);
+      setBuscarCliente("");
+      await load();
+    } catch (e) {
+      setClienteError(e.response?.data?.codigo === "VENTA_CAMBIO"
+        ? "La venta cambió, recargá."
+        : mensajeDeError(e, "No se pudo cambiar el cliente."));
+    } finally {
+      setBusy(false);
+    }
   }
 
   /*
@@ -375,6 +400,31 @@ export default function SaleDetailPage() {
               <Field label="Email" value={sale.cliente?.email || "—"} />
               <Field label="Teléfono" value={sale.cliente?.telefono || "—"} />
             </dl>
+            {/* Cambiar el cliente no toca plata ni stock, así que vale aun con la caja cerrada. */}
+            {puedeEditar && sale.clienteEditable && (
+              <button className="btn-ghost mt-3" onClick={() => { setClienteError(""); setBuscarCliente(""); setClienteModal(true); }} disabled={busy}>
+                <Pencil size={15} /> Cambiar cliente
+              </button>
+            )}
+            {puedeEditar && !sale.clienteEditable && sale.estado !== "cancelado" && sale.motivoClienteNoEditable && (
+              <p className="mt-3 text-xs text-ink-500">No se puede cambiar el cliente: {textoMotivoCliente(sale.motivoClienteNoEditable)}</p>
+            )}
+            {sale.cambios?.length > 0 && (
+              <>
+                <p className="mb-2 mt-4 font-display text-sm font-semibold text-ink-950">Historial de cambios</p>
+                <ul className="space-y-2 text-xs text-ink-700">
+                  {sale.cambios.map((c) => (
+                    <li key={c.id}>
+                      <span className="text-ink-500">
+                        {formatDateTime(c.createdAt)} · {c.empleado ? `${c.empleado.nombre} ${c.empleado.apellido}` : "Dueño"}
+                      </span>
+                      <br />
+                      Cliente: {c.antes?.nombre || "Consumidor final"} → {c.despues?.nombre || "Consumidor final"}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
           </Card>
           <Card>
             <p className="mb-3 font-display text-sm font-semibold text-ink-950">Operación</p>
@@ -525,7 +575,7 @@ export default function SaleDetailPage() {
                 <button
                   type="button"
                   className="btn-ghost mt-2 w-full justify-center border border-dashed border-line text-xs"
-                  onClick={() => { setInvoiceModal(false); setAltaCliente(true); }}
+                  onClick={() => { setInvoiceModal(false); setAltaPara("factura"); setAltaCliente(true); }}
                 >
                   <UserPlus size={13} /> Registrar un cliente nuevo
                 </button>
@@ -574,10 +624,46 @@ export default function SaleDetailPage() {
         </div>
       </Modal>
 
+      <Modal open={clienteModal} onClose={() => setClienteModal(false)} title={`Cambiar el cliente de ${sale.numero}`}>
+        <div className="space-y-3">
+          {clienteError && <p className="rounded-md bg-brick-50 px-3 py-2 text-sm text-brick-500">{clienteError}</p>}
+          <p className="text-xs text-ink-500">Sólo cambia el cliente: la plata, el stock y la caja no se tocan. El cambio queda registrado.</p>
+          <input
+            className="input"
+            placeholder="Buscar por nombre o CUIT…"
+            value={buscarCliente}
+            onChange={(e) => setBuscarCliente(e.target.value)}
+            autoFocus
+          />
+          {buscarCliente.trim().length >= 2 && (
+            <div className="max-h-48 overflow-y-auto rounded-xl border border-line">
+              {clientes.map((c) => (
+                <button key={c.id} type="button" className="block w-full px-3 py-2 text-left text-sm hover:bg-paper-100" disabled={busy} onClick={() => guardarCliente(c.id)}>
+                  {c.nombre} {c.apellido || ""}{c.cuit && <span className="text-ink-500"> · {c.cuit}</span>}
+                </button>
+              ))}
+              {clientes.length === 0 && <p className="px-3 py-2 text-xs text-ink-500">No hay ningún cliente con ese nombre o CUIT.</p>}
+            </div>
+          )}
+          <button
+            type="button"
+            className="btn-ghost w-full justify-center border border-dashed border-line text-xs"
+            onClick={() => { setClienteModal(false); setAltaPara("cambio"); setAltaCliente(true); }}
+          >
+            <UserPlus size={13} /> Registrar un cliente nuevo
+          </button>
+          {sale.cliente && (
+            <button type="button" className="btn-ghost w-full justify-center text-brick-500" disabled={busy} onClick={() => guardarCliente(null)}>
+              Quitar cliente (consumidor final)
+            </button>
+          )}
+        </div>
+      </Modal>
+
       <ClienteRapidoModal
         open={altaCliente}
-        onClose={() => { setAltaCliente(false); setInvoiceModal(true); }}
-        onCreado={elegirCliente}
+        onClose={() => { setAltaCliente(false); altaPara === "cambio" ? setClienteModal(true) : setInvoiceModal(true); }}
+        onCreado={(c) => (altaPara === "cambio" ? guardarCliente(c.id) : elegirCliente(c))}
       />
     </div>
   );
