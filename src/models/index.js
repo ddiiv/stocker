@@ -2255,6 +2255,21 @@ const SaleItem = db.define('SaleItem', {
   esMayorista:      { type: DataTypes.BOOLEAN, defaultValue: false },
 }, { tableName: 'sale_items', timestamps: false });
 
+// ─── SaleCambio ──────────────────────────────────────────────────
+// Registro de lo que se corrige en una venta ya cerrada sin tocar su plata ni su
+// stock. Hoy sólo el cliente: en el mostrador no se carga al vender para que salga rápido.
+const SaleCambio = db.define('SaleCambio', {
+  id:         { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
+  saleId:     { type: DataTypes.INTEGER, allowNull: false },
+  businessId: { type: DataTypes.INTEGER, allowNull: false },
+  // Null cuando lo cambió el dueño, que no es un empleado.
+  employeeId: { type: DataTypes.INTEGER, allowNull: true },
+  campo:      { type: DataTypes.STRING(30), allowNull: false },
+  // JSON {id, nombre}: el nombre se copia para que el historial no cambie si después se edita o borra el cliente.
+  antes:      { type: DataTypes.TEXT, allowNull: false },
+  despues:    { type: DataTypes.TEXT, allowNull: false },
+}, { tableName: 'sale_cambios', indexes: [{ name: 'idx_sale_cambios_venta', fields: ['saleId'] }] });
+
 // ─── Invoice ─────────────────────────────────────────────────────
 const Invoice = db.define('Invoice', {
   id:               { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
@@ -2563,6 +2578,11 @@ CashMovement.belongsTo(Business, { foreignKey: 'businessId' });
 Business.hasMany(PaymentMethod, { foreignKey: 'businessId', as: 'mediosPago', onDelete: 'CASCADE' });
 PaymentMethod.belongsTo(Business, { foreignKey: 'businessId' });
 
+Sale.hasMany(SaleCambio, { foreignKey: 'saleId', as: 'cambios', onDelete: 'CASCADE' });
+SaleCambio.belongsTo(Sale, { foreignKey: 'saleId' });
+// NO ACTION: sale_cambios ya recibe cascada desde sales (ver sale_payments más abajo).
+SaleCambio.belongsTo(Employee, { foreignKey: 'employeeId', as: 'empleado', onDelete: 'NO ACTION' });
+
 Sale.hasMany(SalePayment, { foreignKey: 'saleId', as: 'pagos', onDelete: 'CASCADE' });
 SalePayment.belongsTo(Sale, { foreignKey: 'saleId' });
 // NO ACTION en vez de SET NULL: sale_payments ya recibe cascada desde sales, y
@@ -2637,7 +2657,7 @@ module.exports = {
   PedidoPlataforma, PedidoPlataformaItem, PlataformaCobro,
   Role, Employee, EmployeeSession, SesionCuenta, PasswordResetCode, AccountChangeCode, Client,
   Product, ProductVariant, StockMovement, PrecioCambio, PrecioCambioDetalle,
-  Sale, SaleItem, Invoice, InvoiceItem,
+  Sale, SaleItem, SaleCambio, Invoice, InvoiceItem,
   PaymentMethod, SalePayment, CashShift, CashMovement,
   ClientAccountEntry,
 };

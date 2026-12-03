@@ -747,6 +747,8 @@ r.patch ('/sales/:numero/estado',           requireAuth, requirePermission('vent
 r.post  ('/sales/:numero/anular',           requireAuth, requirePermission('ventas','editar'), saleCtrl.anularSale);
 // Editar una venta (en espera o cobrada con la caja abierta): mismo número, local y vendedor.
 r.put   ('/sales/:numero',                  requireAuth, requirePermission('ventas','editar'), saleCtrl.editarSale);
+// Cambiar sólo el cliente: vale también con la caja cerrada (no toca plata ni stock) y queda registrado.
+r.patch ('/sales/:numero/cliente',          requireAuth, requirePermission('ventas','editar'), saleCtrl.cambiarClienteSale);
 r.post  ('/sales/cotizacion/:numero/convertir', requireAuth, requirePermission('cotizaciones','editar'), saleCtrl.convertQuoteToSale);
 
 // ── Invoices ─────────────────────────────────────────────────────

@@ -41,7 +41,7 @@ PRUEBAS=(
   cambio-plan carga catalogo clientes-cuit cobro-cuit cola-online configuracion-cuenta curvas enlaces-legales
   etiquetas factura-cliente factura-impresa factura-qr factura-transparencia feria import-descripciones inactividad integraciones-backoffice listas-producto
   legales mayorista ml-postventa ml-publicar ml-admin reserva-huerfana baja-variante venta-espera venta-grande ml-token packs pagos-caja planes plataformas precios precios-historial rellenos reposicion
-  reservas serializar-cuenta series sesiones sesiones-tabla sku solicitud-mayorista portal-catalogo etiquetas-codigo stock-concurrente stock-local ventas-concurrencia
+  venta-cliente reservas serializar-cuenta series sesiones sesiones-tabla sku solicitud-mayorista portal-catalogo etiquetas-codigo stock-concurrente stock-local ventas-concurrencia
   tareas-periodicas tienda-feed tienda-pago venta-local listados import-memoria stock-todos-los-locales busqueda-sinonimos
 )
 

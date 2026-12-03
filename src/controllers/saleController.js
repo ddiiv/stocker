@@ -1,7 +1,7 @@
 const path = require('path');
 const { Op } = require('sequelize');
 const sequelize = require('../config/database');
-const { Sale, SaleItem, SalePayment, PaymentMethod, ProductVariant, Product, Employee, BusinessLocation, Business, BusinessCuit, Client, Invoice, CashShift } = require('../models');
+const { Sale, SaleItem, SaleCambio, SalePayment, PaymentMethod, ProductVariant, Product, Employee, BusinessLocation, Business, BusinessCuit, Client, Invoice, CashShift } = require('../models');
 const { citar } = require('../utils/sqlHelpers');
 const { nextSaleNumber, crearConNumero, choqueDeClaveOperacion } = require('../services/invoiceNumberService');
 const { calcularPagos } = require('../services/paymentService');
@@ -270,6 +270,34 @@ function errorNoEditable(motivo, venta, ctx) {
 }
 
 /*
+ * Cambiar SOLO el cliente de una venta: se permite aunque la caja ya esté cerrada, porque
+ * en el mostrador no se carga al vender y no toca plata, stock ni arqueo. Por eso no mira caja
+ * ni turno. Sí se rechaza donde cambiar de cliente mueve algo: la fiada (la deuda es de ese
+ * cliente) y la facturada (el comprobante lleva sus datos; se corrige con nota de crédito).
+ */
+function motivoClienteNoEditable(venta, ctx) {
+  if (venta.tipo === 'cotizacion') return 'cotizacion';
+  if (venta.estado === 'cancelado') return 'cancelada';
+  if (venta.condicionPago === 'cuenta_corriente') return 'fiada';
+  // Igual que exigirMismoLocal: una venta vieja sin local no se bloquea.
+  if (ctx.esEmpleado && venta.locationId && ctx.localDelEmpleado !== venta.locationId) return 'otro local';
+  if (ctx.facturaDe.has(venta.id)) return 'facturada';
+  return null;
+}
+
+function errorClienteNoEditable(motivo, venta, ctx) {
+  const mensajes = {
+    cotizacion: 'Las cotizaciones ya no se usan y no se editan.',
+    cancelada: 'Esta venta está anulada: no se puede cambiar el cliente.',
+    fiada: 'Esta venta es fiada: la deuda es del cliente que tiene. Anulala y hacela de nuevo.',
+    'otro local': 'Esta venta es de otro local: sólo se cambia el cliente desde el local que la hizo.',
+    facturada: `Esta venta ya tiene la factura ${ctx.facturaDe.get(venta.id)}: para cambiar el cliente anulala con una nota de crédito y hacela de nuevo.`,
+  };
+  const status = motivo === 'otro local' ? 403 : motivo === 'cotizacion' ? 400 : 409;
+  return Object.assign(new Error(mensajes[motivo]), { status, detalles: { codigo: 'VENTA_NO_EDITABLE', motivo } });
+}
+
+/*
  * Cobrar o anular una venta es cosa del local que la hizo, como editarla: la plata
  * entraría a la caja de este empleado y el stock saldría de otro local.
  *
@@ -338,7 +366,25 @@ async function detalleDeVenta(where, auth) {
   });
   if (!sale) return null;
   const ctx = await contextoEditabilidad([sale], auth);
-  return { ...sale.toJSON(), ...camposEditables(sale, ctx) };
+  const motivoCliente = motivoClienteNoEditable(sale, ctx);
+  return {
+    ...sale.toJSON(), ...camposEditables(sale, ctx),
+    clienteEditable: !motivoCliente, motivoClienteNoEditable: motivoCliente,
+    cambios: await cambiosDeVenta(sale.id),
+  };
+}
+
+// El historial de la venta, lo último primero. Consulta aparte: un include sumaría filas a items y pagos.
+async function cambiosDeVenta(saleId, t = null) {
+  const filas = await SaleCambio.findAll({
+    where: { saleId },
+    include: [{ association: 'empleado', attributes: ['id', 'nombre', 'apellido'] }],
+    order: [['createdAt', 'DESC'], ['id', 'DESC']],
+    ...(t ? { transaction: t } : {}),
+  });
+  return filas.map((f) => ({
+    ...f.toJSON(), antes: JSON.parse(f.antes), despues: JSON.parse(f.despues),
+  }));
 }
 
 // GET /api/sales
@@ -1714,6 +1760,68 @@ const editarSale = async (req, res, next) => {
 };
 
 /*
+ * PATCH /api/sales/:numero/cliente   { clientId: number|null, version }
+ *
+ * Cambia sólo el cliente, y deja constancia en `sale_cambios`. No toca ítems, pagos,
+ * totales, stock ni caja, ni cuenta como edición (vecesEditada/editadaEn). Cambiarlo
+ * dos veces seguidas es inocuo, así que no usa clave de operación.
+ */
+const cambiarClienteSale = async (req, res, next) => {
+  const t = await sequelize.transaction();
+  try {
+    const { clientId, version } = req.body || {};
+    if (!version || !Number.isFinite(new Date(version).getTime())) {
+      throw Object.assign(new Error('Falta la versión de la venta que estabas viendo: recargala y volvé a intentar.'), { status: 400 });
+    }
+    if (clientId !== null && !Number.isInteger(clientId)) {
+      throw Object.assign(new Error('Indicá el cliente, o null para dejar la venta sin cliente.'), { status: 400 });
+    }
+
+    // Sin `include`: FOR UPDATE no se lleva bien con el LEFT JOIN (ver anularSale).
+    const sale = await Sale.findOne({ where: dondeVenta(req), transaction: t, lock: t.LOCK.UPDATE });
+    if (!sale) throw Object.assign(new Error('Venta no encontrada.'), { status: 404 });
+
+    const ctx = await contextoEditabilidad([sale], req.auth, t);
+    const motivo = motivoClienteNoEditable(sale, ctx);
+    if (motivo) throw errorClienteNoEditable(motivo, sale, ctx);
+
+    if (new Date(version).getTime() !== new Date(sale.updatedAt).getTime()) {
+      throw Object.assign(
+        new Error('La venta cambió desde que la abriste (otra caja la modificó). Recargala para ver los datos actuales.'),
+        { status: 409, detalles: { codigo: 'VENTA_CAMBIO', version: new Date(sale.updatedAt).toISOString() } },
+      );
+    }
+
+    if ((sale.clientId || null) === clientId) {
+      await t.rollback();
+      return res.json(await detalleDeVenta({ id: sale.id }, req.auth));
+    }
+
+    // El nombre se guarda en el registro: si después borran al cliente, el historial sigue diciendo quién era.
+    const datosDe = async (id) => {
+      if (!id) return { id: null, nombre: null };
+      const c = await Client.findOne({ where: { id, businessId: req.auth.businessId }, attributes: ['id', 'nombre', 'apellido'], transaction: t });
+      return c ? { id: c.id, nombre: [c.nombre, c.apellido].filter(Boolean).join(' ') } : null;
+    };
+    const despues = await datosDe(clientId);
+    if (!despues) throw Object.assign(new Error('El cliente no pertenece a este negocio.'), { status: 400 });
+    const antes = (await datosDe(sale.clientId)) || { id: sale.clientId, nombre: null };
+
+    await sale.update({ clientId }, { transaction: t });
+    await SaleCambio.create({
+      saleId: sale.id, businessId: sale.businessId, employeeId: req.auth.employeeId || null, campo: 'cliente',
+      antes: JSON.stringify(antes), despues: JSON.stringify(despues),
+    }, { transaction: t });
+    await t.commit();
+
+    res.json(await detalleDeVenta({ id: sale.id }, req.auth));
+  } catch (error) {
+    await t.rollback().catch(() => {});
+    next(error);
+  }
+};
+
+/*
  * Los únicos estados que una venta puede tener.
  *
  * Sin esta lista se guardaba cualquier texto: un PATCH con estado "banana"
@@ -1861,6 +1969,6 @@ const downloadTicket = async (req, res, next) => {
   } catch (error) { next(error); }
 };
 
-module.exports = { getSales, getSale, createSale, editarSale, cobrarSale, updateSaleStatus, anularSale, convertQuoteToSale, downloadTicket,
+module.exports = { getSales, getSale, createSale, editarSale, cambiarClienteSale, cobrarSale, updateSaleStatus, anularSale, convertQuoteToSale, downloadTicket,
   // Para scripts/test-avisos-venta.cjs.
   notifySaleAsync };
