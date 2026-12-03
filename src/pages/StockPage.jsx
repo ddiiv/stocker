@@ -11,10 +11,13 @@ import Modal from "../components/ui/Modal";
 import AumentarPreciosModal from "../components/products/AumentarPreciosModal";
 import { useAuth } from "../context/AuthContext";
 import { canEdit } from "../utils/permissions";
-import { useForm } from "react-hook-form";
+import { useForm, Controller } from "react-hook-form";
 import StockTabs from "../components/stock/StockTabs";
 import SelectDeLista from "../components/products/SelectDeLista";
 import { fetchListasProducto } from "../services/variantTypeService";
+import SelectDeTela from "../components/products/SelectDeTela";
+import { fetchTelas } from "../services/telaService";
+import { suggestSku } from "../services/skuService";
 
 const POR_PAGINA = 50;
 
@@ -55,9 +58,10 @@ export default function StockPage() {
   const alternarTodos = () => setAbiertos(todosAbiertos ? new Set() : new Set(groups.map((g) => g.skuAgrupador)));
   const alternar = (sku) => setAbiertos((prev) => { const n = new Set(prev); if (!n.delete(sku)) n.add(sku); return n; });
   // Filtros por categoría y género, con las listas de Variantes y categorías.
-  const [filtros, setFiltros] = useState({ categoria: "", genero: "" });
+  const [filtros, setFiltros] = useState({ categoria: "", genero: "", tela: "" });
   const [listas, setListas] = useState({ categorias: [], generos: [] });
-  useEffect(() => { fetchListasProducto().then(setListas).catch(() => {}); }, []);
+  const [telas, setTelas] = useState([]);
+  useEffect(() => { fetchListasProducto().then(setListas).catch(() => {}); fetchTelas({ todas: true }).then(setTelas).catch(() => {}); }, []);
   function filtrar(cambio) {
     const nuevos = { ...filtros, ...cambio };
     setFiltros(nuevos);
@@ -265,7 +269,7 @@ export default function StockPage() {
       <div className="mb-5 flex flex-wrap items-center gap-3">
         <div className="relative min-w-[14rem] flex-1 max-w-md">
           <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-400" />
-          <input className="input pl-9" placeholder="Buscar por título, SKU, código, categoría o género…" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <input className="input pl-9" placeholder="Buscar por título, SKU, código, categoría, género o tela…" value={search} onChange={(e) => setSearch(e.target.value)} />
         </div>
         <select className="input w-auto" aria-label="Filtrar por categoría" value={filtros.categoria} onChange={(e) => filtrar({ categoria: e.target.value })}>
           <option value="">Todas las categorías</option>
@@ -274,6 +278,12 @@ export default function StockPage() {
         <select className="input w-auto" aria-label="Filtrar por género" value={filtros.genero} onChange={(e) => filtrar({ genero: e.target.value })}>
           <option value="">Todos los géneros</option>
           {listas.generos.map((g) => <option key={g} value={g}>{g}</option>)}
+        </select>
+        {/* Frizado y rústico son productos distintos con stock distinto: se filtran por tela. */}
+        <select className="input w-auto" aria-label="Filtrar por tela" value={filtros.tela} onChange={(e) => filtrar({ tela: e.target.value })}>
+          <option value="">Todas las telas</option>
+          {telas.map((t) => <option key={t.id} value={t.nombre}>{t.nombre}</option>)}
+          <option value="sin">Sin tela cargada</option>
         </select>
         <button className="btn-ghost" onClick={() => load(search, catalogo, filtros, page)}>
           <RefreshCw size={15} /> Actualizar
@@ -342,6 +352,7 @@ export default function StockPage() {
                     <p className="font-medium text-ink-900">{g.title}</p>
                     <div className="mt-1 flex flex-wrap items-center gap-1.5">
                       <span className="tag-chip">{g.skuAgrupador}</span>
+                      {g.tela && <span className="rounded-full bg-paper-200 px-2 py-0.5 text-[11px] font-medium text-ink-800" title="Tela">{g.tela}</span>}
                       {/*
                         * Si está publicado online, y hasta dónde.
                         *
@@ -455,9 +466,11 @@ export default function StockPage() {
 }
 
 function NewProductModal({ open, onClose, onCreated }) {
-  const { register, handleSubmit, formState: { errors, isSubmitting, isSubmitted }, reset, watch, setValue, getValues } = useForm();
+  const { register, handleSubmit, control, formState: { errors, isSubmitting, isSubmitted }, reset, watch, setValue, getValues } = useForm();
   // El agrupador sigue al SKU padre hasta que se escribe uno distinto; vaciarlo vuelve a seguirlo.
   const agrupadorPropio = useRef(false);
+  // El SKU como lo escribió la persona, sin el código de tela: apretar el botón dos veces o cambiar de tela no apila códigos.
+  const skuBase = useRef(null);
   const [serverError, setServerError] = useState("");
   const [variantTypes, setVariantTypes] = useState([]);
   const [dim1TypeId, setDim1TypeId] = useState("");
@@ -516,6 +529,17 @@ function NewProductModal({ open, onClose, onCreated }) {
     setter(arrSet.includes(val) ? arrSet.filter((x) => x !== val) : [...arrSet, val]);
   }
 
+  async function ponerCodigoDeTela() {
+    try {
+      skuBase.current = skuBase.current ?? getValues("sku");
+      const r = await suggestSku({ agrupador: skuBase.current, valores: [], tela: getValues("tela") });
+      setValue("sku", r.sku);
+      if (!agrupadorPropio.current) setValue("skuAgrupador", r.sku);
+    } catch (e) {
+      setServerError(e.response?.data?.message || "No se pudo armar el SKU con la tela.");
+    }
+  }
+
   async function onSubmit(values) {
     setServerError("");
     const variantes = {};
@@ -526,10 +550,11 @@ function NewProductModal({ open, onClose, onCreated }) {
         titulo: values.titulo, sku: values.sku, skuAgrupador: values.skuAgrupador,
         descripcion: values.descripcion, precioMinorista: Number(values.precioMinorista),
         precioMayorista: Number(values.precioMayorista), costo: Number(values.costo),
-        categoria: values.categoria, genero: values.genero, modelo: values.modelo, variantes,
+        categoria: values.categoria, genero: values.genero, modelo: values.modelo, tela: values.tela || null, variantes,
       });
       reset();
       agrupadorPropio.current = false;
+      skuBase.current = null;
       onCreated();
     } catch (e) {
       setServerError(e.response?.data?.message || "Error al crear el producto");
@@ -550,7 +575,7 @@ function NewProductModal({ open, onClose, onCreated }) {
             <label className="label">SKU padre *</label>
             <input className="input font-mono uppercase" maxLength={80} {...register("sku", {
               required: "Obligatorio", pattern: { value: /^[A-Za-z0-9._-]+$/, message: "Solo letras, números, . _ -" },
-              onChange: (e) => { if (!agrupadorPropio.current) setValue("skuAgrupador", e.target.value, { shouldValidate: isSubmitted }); },
+              onChange: (e) => { skuBase.current = null; if (!agrupadorPropio.current) setValue("skuAgrupador", e.target.value, { shouldValidate: isSubmitted }); },
             })} />
             {errors.sku && <p className="field-error">{errors.sku.message}</p>}
           </div>
@@ -567,6 +592,16 @@ function NewProductModal({ open, onClose, onCreated }) {
           <div><label className="label">Modelo</label><input className="input" maxLength={80} {...register("modelo")} /></div>
           <SelectDeLista label="Categoría" lista="categorias" {...register("categoria")} />
           <SelectDeLista label="Género" lista="generos" {...register("genero")} />
+          <div>
+            <Controller name="tela" control={control} defaultValue=""
+              render={({ field }) => <SelectDeTela value={field.value} onChange={field.onChange} />} />
+            {/* El SKU de un producto nuevo lleva el código de su tela; el servidor lo arma con la misma regla de Confección de SKU. */}
+            {watch("tela") && watch("sku") && (
+              <button type="button" className="mt-1 text-xs text-brass-700 underline" onClick={ponerCodigoDeTela}>
+                Agregar el código de la tela al SKU
+              </button>
+            )}
+          </div>
           <div>
             <label className="label">Costo</label>
             <input className="input" type="number" min="0" step="0.01" inputMode="decimal" {...register("costo", reglaPrecio("costo"))} />

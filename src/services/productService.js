@@ -12,11 +12,13 @@ import { http } from "../lib/http";
  * Se pide de a una página de grupos: el servidor pagina por SKU agrupador
  * (porGrupo), así un grupo con varios productos padre no queda partido.
  */
-export async function fetchProductGroupsPagina({ search = "", evento = false, categoria = "", genero = "", page = 1, limit = 50 } = {}) {
+export async function fetchProductGroupsPagina({ search = "", evento = false, categoria = "", genero = "", tela = "", page = 1, limit = 50 } = {}) {
   const params = { porGrupo: 1, page, limit };
   if (search) params.search = search;
   if (categoria) params.categoria = categoria;
   if (genero) params.genero = genero;
+  // "sin" = los que todavía no tienen tela cargada.
+  if (tela) params.tela = tela;
   if (evento) params.feria = 1;
   const { data } = await http.get("/products", { params });
   return { groups: groupBySkuAgrupador(data.data || []), total: data.total || 0, totalPages: data.totalPages || 0 };
@@ -58,6 +60,7 @@ function groupBySkuAgrupador(products) {
         descripcion: p.descripcion,
         categoria: p.categoria,
         genero: p.genero,
+        tela: p.tela || null,
         variants: [],
       });
     }

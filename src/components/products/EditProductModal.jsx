@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { useForm } from "react-hook-form";
+import { useForm, Controller } from "react-hook-form";
 import Modal from "../ui/Modal";
 import { updateProduct } from "../../services/productService";
 import SelectDeLista from "./SelectDeLista";
+import SelectDeTela from "./SelectDeTela";
 
 /*
  * Edición del producto padre.
@@ -21,7 +22,7 @@ export default function EditProductModal({ open, onClose, group, onSaved }) {
   // de un producto, pero el alta desde el sistema siempre crea uno solo.
   const base = group?.variants?.[0];
 
-  const { register, handleSubmit, reset, watch, formState: { errors, isSubmitting } } = useForm();
+  const { register, handleSubmit, control, reset, watch, formState: { errors, isSubmitting } } = useForm();
 
   // Mismo tope y mismos avisos que en el alta: ver NewProductModal en StockPage.
   const MAX_PRECIO = 9999999999.99;
@@ -48,6 +49,7 @@ export default function EditProductModal({ open, onClose, group, onSaved }) {
       modelo: group.modelo || "",
       categoria: group.categoria || "",
       genero: group.genero || "",
+      tela: group.tela || "",
       descripcion: group.descripcion || "",
       costo: base?.costo ?? 0,
       precioMinorista: base?.precio ?? 0,
@@ -65,6 +67,7 @@ export default function EditProductModal({ open, onClose, group, onSaved }) {
         modelo: v.modelo?.trim() || null,
         categoria: v.categoria?.trim() || null,
         genero: v.genero?.trim() || null,
+        tela: v.tela || null,
         descripcion: v.descripcion?.trim() || null,
         costo: Number(v.costo) || 0,
         precioMinorista: Number(v.precioMinorista) || 0,
@@ -98,6 +101,16 @@ export default function EditProductModal({ open, onClose, group, onSaved }) {
           </div>
           <SelectDeLista label="Categoría" lista="categorias" actual={group?.categoria} {...register("categoria")} />
           <SelectDeLista label="Género" lista="generos" actual={group?.genero} {...register("genero")} />
+        </div>
+
+        {/* El SKU de un producto que ya existe no cambia al ponerle tela: sólo lo dice el campo y el título. */}
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <Controller name="tela" control={control} defaultValue=""
+            render={({ field }) => <SelectDeTela value={field.value} onChange={field.onChange} />} />
+          <p className="self-end text-xs text-ink-500 sm:col-span-2">
+            Si el título no dice la tela, agregala ahí también (en Mercado Libre se publica con el título).
+            Otro modelo igual en otra tela es otro producto: se crea desde el detalle.
+          </p>
         </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">

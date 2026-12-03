@@ -116,6 +116,7 @@ export default function NewSalePage() {
         productVariantId: variant.id,
         sku: variant.sku,
         titulo: variant.title,
+        tela: variant.tela || null,
         variante1Nombre: variant.variante1Nombre, variante1Valor: variant.variante1Valor,
         variante2Nombre: variant.variante2Nombre, variante2Valor: variant.variante2Valor,
         cantidad: 1,
@@ -256,7 +257,7 @@ export default function NewSalePage() {
                       const precio = esMayorista ? i.precioMayorista : i.precioUnitario;
                       return (
                         <tr key={i.variantId} className="border-b border-line last:border-0">
-                          <td className="py-2 pr-2"><p className="text-ink-900">{i.titulo}</p><span className="tag-chip mt-1">{i.sku}</span></td>
+                          <td className="py-2 pr-2"><p className="text-ink-900">{i.titulo}{i.tela ? <span className="text-ink-500"> · {i.tela}</span> : null}</p><span className="tag-chip mt-1">{i.sku}</span></td>
                           <td className="py-2 pr-2 text-ink-700">{i.variante1Valor}{i.variante2Valor ? ` · ${i.variante2Valor}` : ""}</td>
                           <td className="py-2 pr-2">
                             <input type="number" min="1" className="input h-8 w-16 text-xs" value={i.cantidad}

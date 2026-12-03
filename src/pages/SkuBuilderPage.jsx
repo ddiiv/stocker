@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { AlertTriangle, Check, Save, RotateCcw, Tag, Info } from "lucide-react";
 import { fetchReglaSku, saveReglaSku, previewSku } from "../services/skuService";
+import { fetchTelas } from "../services/telaService";
 import { PageHeader, Card, EmptyState } from "../components/ui/Layout";
 import StockTabs from "../components/stock/StockTabs";
 import { useAuth } from "../context/AuthContext";
@@ -39,11 +40,16 @@ export default function SkuBuilderPage() {
   const [original, setOriginal] = useState(null);
   const [ejes, setEjes] = useState([]);
   const [agrupador, setAgrupador] = useState("BA-010");
+  // Tela de ejemplo para ver el segmento de tela en el SKU (sólo productos nuevos: los que existen no cambian).
+  const [telas, setTelas] = useState([]);
+  const [tela, setTela] = useState("");
   const [previa, setPrevia] = useState({ filas: [], ejes: [], choques: 0, tomados: 0 });
   const [cargando, setCargando] = useState(true);
   const [guardando, setGuardando] = useState(false);
   const [aviso, setAviso] = useState("");
   const [error, setError] = useState("");
+
+  useEffect(() => { fetchTelas().then(setTelas).catch(() => {}); }, []);
 
   useEffect(() => {
     fetchReglaSku()
@@ -67,10 +73,10 @@ export default function SkuBuilderPage() {
   // La previa se recalcula al soltar el teclado, no en cada tecla: es un
   // pedido al servidor por cambio.
   const temporizador = useRef(null);
-  const recalcular = useCallback((r, ags, ej) => {
+  const recalcular = useCallback((r, ags, ej, te) => {
     clearTimeout(temporizador.current);
     temporizador.current = setTimeout(() => {
-      previewSku({ agrupador: ags, ejes: ej.map((e) => ({ nombre: e.nombre, valores: e.valores })), regla: r })
+      previewSku({ agrupador: ags, ejes: ej.map((e) => ({ nombre: e.nombre, valores: e.valores })), regla: r, tela: te || undefined })
         .then(setPrevia)
         .catch(() => {});
     }, 300);
@@ -78,9 +84,9 @@ export default function SkuBuilderPage() {
 
   useEffect(() => {
     if (!regla) return;
-    recalcular(regla, agrupador, ejesPrevia);
+    recalcular(regla, agrupador, ejesPrevia, tela);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [regla, agrupador, ejes]);
+  }, [regla, agrupador, ejes, tela]);
 
   function cambiar(campo, valor) {
     setRegla((r) => ({ ...r, [campo]: valor }));
@@ -267,7 +273,14 @@ export default function SkuBuilderPage() {
                     : `Sobre ${ejesPrevia.map((e) => e.nombre).join(" × ")}, de tus variantes maestras.`}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {/* El código de la tela va después del SKU del producto, con el mismo separador. Los productos que ya existen conservan el suyo. */}
+                <label className="text-xs text-ink-600" htmlFor="sku-tela">Tela</label>
+                <select id="sku-tela" className="input w-32 py-1 text-xs" value={tela} onChange={(e) => setTela(e.target.value)}
+                  title="Para productos nuevos: el SKU lleva el código de la tela. Los SKU que ya existen no cambian.">
+                  <option value="">Sin tela</option>
+                  {telas.map((t) => <option key={t.id} value={t.nombre}>{t.nombre} ({t.codigo})</option>)}
+                </select>
                 <label className="text-xs text-ink-600">SKU del producto</label>
                 <input className="input w-28 py-1 font-mono text-xs" value={agrupador}
                   onChange={(e) => setAgrupador(e.target.value)} />

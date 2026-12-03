@@ -100,6 +100,7 @@ export default function ProductPicker({ onPick, locationId = null }) {
                 <div className="min-w-0">
                   <p className="truncate text-ink-900">
                     {v.titulo}
+                    {v.tela ? <span className="text-ink-500"> · {v.tela}</span> : null}
                     {v.categoria ? <span className="text-ink-500"> · {v.categoria}</span> : null}
                   </p>
                   <p className="truncate text-xs text-ink-500">

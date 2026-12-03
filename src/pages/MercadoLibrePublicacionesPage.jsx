@@ -328,7 +328,7 @@ function Fila({ v, hermanas, tildada, tildar, trabado, onEditar, onCalcular, onV
         </p>
         <p className="break-words text-ink-500">
           {v.variantId
-            ? <>En Stocker: <Link className="underline" to={`/stock/${encodeURIComponent(v.productoSku)}`}>{v.productoTitulo}</Link> {[v.colorStocker, v.talleStocker].filter(Boolean).join(" / ")}</>
+            ? <>En Stocker: <Link className="underline" to={`/stock/${encodeURIComponent(v.productoSku)}`}>{v.productoTitulo}</Link>{v.tela ? <span className="ml-1 rounded bg-paper-200 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-ink-700">Tela {v.tela}</span> : null} {[v.colorStocker, v.talleStocker].filter(Boolean).join(" / ")}</>
             : <span className="text-brick-500">Sin vincular a Stocker</span>}
         </p>
       </div>

@@ -1115,6 +1115,12 @@ export default function PosPage() {
                         <td className="px-4 py-3">
                           <p className="font-medium text-ink-900">
                             {i.titulo}
+                            {/* Dos telas del mismo modelo se ven iguales por el título: la tela va al lado del nombre. */}
+                            {i.tela && (
+                              <span className="ml-1 rounded bg-paper-200 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-ink-700">
+                                {i.tela}
+                              </span>
+                            )}
                             {/* Un artículo de evento se cobra a otro precio y no
                                 descuenta stock: decirlo en la línea evita que
                                 alguien lo confunda con el del local. */}

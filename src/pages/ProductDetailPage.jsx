@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useParams, Link } from "react-router-dom";
+import { useParams, Link, useNavigate } from "react-router-dom";
 import { ArrowLeft, Plus, Trash2 } from "lucide-react";
 import { fetchProductGroups, adjustVariantStock, createVariant, deleteVariant, updateVariant, fetchVariantesPorLocal } from "../services/productService";
 import { mensajeDeError } from "../utils/errores";
@@ -12,12 +12,14 @@ import { PageHeader, Card, EmptyState } from "../components/ui/Layout";
 import AddVariantModal from "../components/products/AddVariantModal";
 import BulkVariantsModal from "../components/products/BulkVariantsModal";
 import EditProductModal from "../components/products/EditProductModal";
+import OtraTelaModal from "../components/products/OtraTelaModal";
+import { fetchProductoDetalle } from "../services/telaService";
 import CargaRapidaStock from "../components/products/CargaRapidaStock";
 import CeldaPrecio from "../components/products/CeldaPrecio";
 import CeldaMargenMl from "../components/products/CeldaMargenMl";
 import { formatCurrency } from "../utils/formatters";
 import EanDeVariante from "../components/products/EanDeVariante";
-import { Boxes, History, PencilLine, Check, X, Wand2, Loader2, Tag, ListPlus, Store, MapPin, LayoutGrid } from "lucide-react";
+import { Shirt, Boxes, History, PencilLine, Check, X, Wand2, Loader2, Tag, ListPlus, Store, MapPin, LayoutGrid } from "lucide-react";
 
 export default function ProductDetailPage() {
   /*
@@ -29,6 +31,10 @@ export default function ProductDetailPage() {
   const puedeEditar = canEdit(user, "stock");
 
   const { skuAgrupador } = useParams();
+  const navigate = useNavigate();
+  const [otraTelaOpen, setOtraTelaOpen] = useState(false);
+  // El mismo modelo en otras telas: "También en: Rústico".
+  const [hermanos, setHermanos] = useState([]);
   const [group, setGroup] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -81,8 +87,11 @@ export default function ProductDetailPage() {
 
     // El desglose se pide aparte y no bloquea el resto de la pantalla: si
     // fallara, el producto se sigue viendo con su total.
-    const productId = g?.variants?.[0]?.productId;
+    const productId = g?.variants?.[0]?.productId ?? g?.productId;
     if (productId) {
+      fetchProductoDetalle(productId).then((d) => setHermanos(d.hermanos || [])).catch(() => setHermanos([]));
+    }
+    if (g?.variants?.[0]?.productId) {
       fetchVariantesPorLocal(productId)
         .then((d) => {
           setPorLocal(d);
@@ -171,12 +180,20 @@ export default function ProductDetailPage() {
         onSaved={load}
       />
 
+      <OtraTelaModal
+        open={otraTelaOpen}
+        onClose={() => setOtraTelaOpen(false)}
+        productId={group.variants?.[0]?.productId ?? group.productId}
+        telaActual={group.tela}
+        onCreada={(nuevo) => { setOtraTelaOpen(false); navigate(`/stock/${encodeURIComponent(nuevo.skuAgrupador)}`); }}
+      />
+
       <Link to="/stock" className="mb-4 inline-flex items-center gap-1 text-sm text-ink-600 hover:text-ink-950">
         <ArrowLeft size={15} /> Volver a stock
       </Link>
       <PageHeader
         title={group.title}
-        subtitle={`${group.categoria || ""} · ${group.genero || ""} · SKU agrupador: ${group.skuAgrupador}`}
+        subtitle={`${group.categoria || ""} · ${group.genero || ""}${group.tela ? ` · Tela ${group.tela}` : ""} · SKU agrupador: ${group.skuAgrupador}`}
         actions={<>
           <Link to={`/stock/etiquetas?producto=${encodeURIComponent(group.skuAgrupador)}`} className="btn-ghost">
             <Tag size={15} /> Etiquetas
@@ -195,6 +212,9 @@ export default function ProductDetailPage() {
                 <ListPlus size={15} /> {cargaRapida ? "Salir de carga rápida" : "Cargar stock"}
               </button>
               <button className="btn-ghost" onClick={() => setEditOpen(true)}><PencilLine size={15} /> Editar producto</button>
+              <button className="btn-ghost" onClick={() => setOtraTelaOpen(true)} title="Crea este mismo producto en otra tela, con su propio stock y publicación">
+                <Shirt size={15} /> Crear versión en otra tela
+              </button>
               {/* La combinatoria desde la tabla maestra es el camino rápido; el
                   alta de a una queda para el caso suelto que no está en la tabla. */}
               <button className="btn-ghost" onClick={() => setMasivoOpen(true)}><LayoutGrid size={15} /> Desde tabla maestra</button>
@@ -203,6 +223,18 @@ export default function ProductDetailPage() {
           )}
         </>}
       />
+
+      {hermanos.length > 0 && (
+        <p className="mb-4 text-sm text-ink-700">
+          También en:{" "}
+          {hermanos.map((h, i) => (
+            <span key={h.id}>
+              {i > 0 && ", "}
+              <Link className="underline" to={`/stock/${encodeURIComponent(h.skuAgrupador)}`} title={h.titulo}>{h.tela || h.titulo}</Link>
+            </span>
+          ))}
+        </p>
+      )}
 
       <div className="mb-5 grid grid-cols-2 gap-4 sm:grid-cols-4">
         <Card><p className="text-xs uppercase tracking-wide text-ink-600">Variantes</p><p className="mt-2 font-display text-lg font-semibold">{group.variants.length}</p></Card>

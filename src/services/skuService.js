@@ -20,13 +20,14 @@ export async function saveReglaSku(regla) {
   return data.regla;
 }
 
-export async function previewSku({ agrupador, ejes, regla }) {
-  const { data } = await http.post("/sku/vista-previa", { agrupador, ejes, regla });
+export async function previewSku({ agrupador, ejes, regla, tela }) {
+  const { data } = await http.post("/sku/vista-previa", { agrupador, ejes, regla, tela });
   return data;
 }
 
-export async function suggestSku({ agrupador, valores, exceptoVariantId }) {
-  const { data } = await http.post("/sku/sugerir", { agrupador, valores, exceptoVariantId });
+// Con `tela` (el nombre), el agrupador sale con el código de esa tela: "BA-010" → "BA-010-FR".
+export async function suggestSku({ agrupador, valores, exceptoVariantId, tela }) {
+  const { data } = await http.post("/sku/sugerir", { agrupador, valores, exceptoVariantId, tela });
   return data;
 }
 

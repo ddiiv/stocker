@@ -47,6 +47,7 @@ const EmployeesPage = lazy(() => import("./pages/EmployeesPage"));
 const ClientsPage = lazy(() => import("./pages/ClientsPage"));
 const ClientAccountsPage = lazy(() => import("./pages/ClientAccountsPage"));
 const VariantTypesPage = lazy(() => import("./pages/VariantTypesPage"));
+const TelasPage = lazy(() => import("./pages/TelasPage"));
 const MercadoLibrePage = lazy(() => import("./pages/MercadoLibrePage"));
 const MercadoLibrePublicarPage = lazy(() => import("./pages/MercadoLibrePublicarPage"));
 const MercadoLibrePublicacionesPage = lazy(() => import("./pages/MercadoLibrePublicacionesPage"));
@@ -103,6 +104,7 @@ export default function App() {
             <Route path="/dashboard/analisis"           element={<PermissionRoute permission="dashboard"><AnalisisPage /></PermissionRoute>} />
             <Route path="/stock"                        element={<PermissionRoute permission="stock"><StockPage /></PermissionRoute>} />
             <Route path="/stock/variantes"              element={<PermissionRoute permission="stock" level="editar"><VariantTypesPage /></PermissionRoute>} />
+            <Route path="/stock/telas"                  element={<PermissionRoute permission="stock" level="editar"><TelasPage /></PermissionRoute>} />
             <Route path="/stock/escanear"               element={<PermissionRoute permission="stock" level="editar"><ScanStockPage /></PermissionRoute>} />
             {/* Antes de la ruta con parámetro: si no, "movimientos" se lee
                 como un skuAgrupador y cae en el detalle de producto. */}

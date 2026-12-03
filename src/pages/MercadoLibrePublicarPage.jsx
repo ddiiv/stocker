@@ -235,6 +235,7 @@ export default function MercadoLibrePublicarPage() {
                   <label className="flex cursor-pointer items-center gap-2 px-3 py-2 text-sm hover:bg-paper-100">
                     <input type="checkbox" checked={elegidos.some((x) => x.skuAgrupador === g.skuAgrupador)} onChange={() => alternar(g)} />
                     <span className="min-w-0 truncate text-ink-900">{g.title}</span>
+                    {g.tela && <span className="shrink-0 rounded bg-paper-200 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-ink-700">Tela {g.tela}</span>}
                     <span className="ml-auto font-mono text-[11px] text-ink-500">{g.skuAgrupador}</span>
                   </label>
                 </li>
@@ -402,6 +403,7 @@ function Producto({ p, aj, ajustar, validacion }) {
           {abierto ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
           <span className="font-display text-sm font-semibold text-ink-950">{p.familyName || p.skuAgrupador}</span>
           <span className="font-mono text-[11px] text-ink-500">{p.skuAgrupador}</span>
+          {p.tela && <span className="rounded bg-paper-200 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-ink-700">Tela {p.tela}</span>}
         </span>
         <span className={`text-xs ${p.publicables ? "text-teal-700" : "text-brick-600"}`}>{p.publicables} para publicar</span>
       </button>
