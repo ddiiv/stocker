@@ -67,8 +67,9 @@ const cerrar = async (req, res, next) => {
   try {
     if (!soloEmpleados(req, res)) return;
 
-    // En una transacción y con el turno trabado: editar una venta cobrada en
-    // esta caja toma el mismo lock, así que un cierre no congela números viejos.
+    // En una transacción y con el turno trabado: vender, cobrar o editar en esta caja
+    // toma el mismo turno en compartido, así que el cierre espera a las que están en
+    // curso (y las cuenta), y las que llegan después se encuentran el turno cerrado.
     const t = await sequelize.transaction();
     let turno, resultado;
     try {

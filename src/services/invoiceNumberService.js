@@ -88,6 +88,9 @@ async function nextSaleNumber(businessId, tipo, saltar = 0, transaction = null) 
   return armar(prefijo, ultimo + 1 + saltar);
 }
 
+// ¿El INSERT chocó contra el índice único de la clave de operación (venta ya registrada)?
+const choqueDeClaveOperacion = (e) => /uq_sales_biz_clave/.test(e?.parent?.constraint || e?.parent?.message || e?.message || '');
+
 /*
  * Crea un registro numerado, reintentando si el número se lo ganó otro.
  *
@@ -105,9 +108,12 @@ async function nextSaleNumber(businessId, tipo, saltar = 0, transaction = null) 
  * @param {Function} generarNumero  async (saltar) => string
  * @param {Function} crear          async (numero, transaction) => registro
  */
-async function crearConNumero(generarNumero, crear, { transaction = null, intentos = 8 } = {}) {
-  const esChoque = (e) => e?.name === 'SequelizeUniqueConstraintError'
-    || /must be unique|duplicate key|UNIQUE KEY/i.test(e?.parent?.message || e?.message || '');
+// Con 12 cajas cobrando a la vez, a la última le tocaba perder más de 8 veces seguidas (cada ganador confirma
+// y otra caja ya tomó el número siguiente): 20 intentos alcanzan para un lunes a la mañana sin cambiar el caso normal.
+async function crearConNumero(generarNumero, crear, { transaction = null, intentos = 20 } = {}) {
+  // Chocar contra la clave de operación no es un número ocupado: es la misma venta reintentada, y reintentar el número no lo arregla.
+  const esChoque = (e) => !choqueDeClaveOperacion(e) && (e?.name === 'SequelizeUniqueConstraintError'
+    || /must be unique|duplicate key|UNIQUE KEY/i.test(e?.parent?.message || e?.message || ''));
 
   /*
    * Los números ya probados en esta llamada.
@@ -194,4 +200,4 @@ async function crearConNumero(generarNumero, crear, { transaction = null, intent
  * depósito, pedidos de reposición—, que arman el número con su propio formato
  * pero necesitan la misma lectura: el máximo emitido, no la última fila.
  */
-module.exports = { nextInvoiceNumber, nextSaleNumber, crearConNumero, ultimoCorrelativo };
+module.exports = { nextInvoiceNumber, nextSaleNumber, crearConNumero, ultimoCorrelativo, choqueDeClaveOperacion };

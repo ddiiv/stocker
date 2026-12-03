@@ -364,6 +364,9 @@ const COLUMNAS_ESPERADAS = {
     reservaStock: { type: DataTypes.TEXT, allowNull: true },
     editadaEn:    { type: DataTypes.DATE, allowNull: true },
     vecesEditada: { type: DataTypes.INTEGER, allowNull: true, defaultValue: 0 },
+    // Idempotencia: la clave del alta (con índice único) y la del último cambio (PUT o cobro). Ver el modelo.
+    claveOperacion:    { type: DataTypes.STRING(64), allowNull: true },
+    claveUltimoCambio: { type: DataTypes.STRING(64), allowNull: true },
   },
   plans: {
     editadoEn:       { type: DataTypes.DATE, allowNull: true },
@@ -573,6 +576,14 @@ const INDICES = [
     columnas: ['businessId', 'numeroVenta'],
     unico: true,
     where: { numeroVenta: { [Op.not]: null } },
+  },
+  {
+    // La clave de operación del alta: un reintento del mismo POST /sales no crea otra venta. Parcial: sin clave no cuenta.
+    tabla: 'sales',
+    nombre: 'uq_sales_biz_clave',
+    columnas: ['businessId', 'claveOperacion'],
+    unico: true,
+    where: { claveOperacion: { [Op.not]: null } },
   },
   /*
    * Las restricciones únicas de database/schema*.sql que `sequelize.sync` no crea.

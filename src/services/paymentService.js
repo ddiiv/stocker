@@ -52,7 +52,7 @@ class ErrorPagos extends Error {
  * @param {number} businessId para no aceptar medios de pago de otro negocio
  * @returns {{ lineas, recargoPagos, totalCobrado, resumen }}
  */
-async function calcularPagos(pagos, totalVenta, businessId) {
+async function calcularPagos(pagos, totalVenta, businessId, transaction = null) {
   const total = redondear(totalVenta);
 
   // Sin detalle de pagos la venta se cobra en un solo medio sin ajuste: es el
@@ -63,7 +63,8 @@ async function calcularPagos(pagos, totalVenta, businessId) {
 
   // Se traen todos los métodos del negocio de una sola vez: así se valida la
   // pertenencia sin una consulta por línea.
-  const metodos = await PaymentMethod.findAll({ where: { businessId } });
+  // Con la transacción de la venta: una segunda conexión del pool, con 10 cajas a la vez, las deja esperándose entre sí.
+  const metodos = await PaymentMethod.findAll({ where: { businessId }, transaction });
   const porId = new Map(metodos.map((m) => [m.id, m]));
 
   /*
@@ -77,7 +78,7 @@ async function calcularPagos(pagos, totalVenta, businessId) {
   const necesitaCuit = [...porId.values()].some((m) => m.destinoCuit);
   const cuits = necesitaCuit
     ? await BusinessCuit.findAll({
-      where: { businessId }, attributes: ['id', 'cuit', 'nombre'],
+      where: { businessId }, attributes: ['id', 'cuit', 'nombre'], transaction,
     })
     : [];
   const cuitPorId = new Map(cuits.map((c) => [c.id, c]));

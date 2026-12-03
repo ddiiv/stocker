@@ -161,6 +161,20 @@ async function trabarVariantes(ids, t, trabar = true) {
 }
 
 /*
+ * Lo apartado y lo que se va a mover, trabado de una vez y por id.
+ *
+ * Soltar la reserva primero (que sólo traba la foto) y trabar el resto después
+ * cruza el orden con otra caja que vende las mismas prendas: 40P01.
+ */
+async function trabarVenta(sale, items, t) {
+  let foto = {};
+  try { foto = JSON.parse(sale.reservaStock || '{}') || {}; } catch { /* foto ilegible: como liberarReservaVenta */ }
+  const ids = new Set(Object.keys(foto).map(Number));
+  for (const id of (await requerimientos(items, t)).keys()) ids.add(id);
+  await trabarVariantes([...ids], t);
+}
+
+/*
  * Todo lo que hay que mirar antes de sacar o apartar mercadería de una venta:
  * la política del negocio, el local, las variantes trabadas, el faltante contra
  * el estante y, si lo confirmaron, el alta de la diferencia.
@@ -228,7 +242,9 @@ async function prepararSalida(sale, t, { employeeId = null, confirmarAltaStock =
 
   if (faltantes.length) {
     const puedeConfirmar = politica !== 'bloquear';
-    const detalle = await Promise.all(faltantes.map(async (l) => ({
+    // En serie: varias consultas a la vez sobre la misma conexión de la transacción las avisa pg (y pg 9 las rechaza).
+    const detalle = [];
+    for (const l of faltantes) detalle.push({
       productVariantId: l.variant.id,
       sku:      l.variant.sku,
       nombre:   await nombreDeVariante(l.variant, l.origenes[0].item, t),
@@ -244,7 +260,7 @@ async function prepararSalida(sale, t, { employeeId = null, confirmarAltaStock =
        * el pack es lo que conecta las dos cosas.
        */
       dentroDePack: [...new Set(l.origenes.map((o) => o.pack?.sku).filter(Boolean))].join(', ') || null,
-    })));
+    });
 
     if (!puedeConfirmar || !confirmarAltaStock) {
       const nombreLocal = local ? await nombreDeLocal(local, t) : 'este local';
@@ -457,13 +473,20 @@ async function reservarStockVenta(sale, t, { employeeId = null, confirmarAltaSto
      * cobrar, sale igual del estante (descontarStockVenta no se frena por
      * reservas). La foto guarda lo apartado de verdad, que es lo que se suelta.
      */
-    const libre = Math.max(0, await stockService.disponibleEn(l.variant.id, local, t));
-    const aparta = Math.min(l.pide, libre);
-    if (aparta > 0 && !await stockService.reservar(l.variant.id, local, sale.businessId, aparta, t)) {
-      throw new Error(`No se pudo apartar ${l.variant.sku}: cambió el stock mientras se apartaba.`);
+    let aparta = Math.min(l.pide, Math.max(0, await stockService.disponibleEn(l.variant.id, local, t)));
+    let aparto = false;
+    /*
+     * Un pedido online pudo ganarle la unidad entre la lectura y la reserva: se
+     * reintenta con lo que quede, y la espera nunca se frena. `reservar` que
+     * falla ya dejó la fila trabada, así que la relectura de la vuelta siguiente
+     * es la definitiva y en la práctica converge en la segunda.
+     */
+    for (let i = 0; aparta > 0 && i < 3 && !aparto; i++) {
+      aparto = await stockService.reservar(l.variant.id, local, sale.businessId, aparta, t);
+      if (!aparto) aparta = Math.min(l.pide, Math.max(0, await stockService.disponibleEn(l.variant.id, local, t)));
     }
-    if (aparta > 0) mapa[l.variant.id] = aparta;
-    if (aparta < l.pide) sinApartar.push(l);
+    if (aparto) mapa[l.variant.id] = aparta;
+    if (!aparto || aparta < l.pide) sinApartar.push(l);
   }
 
   await sale.update({ reservaStock: JSON.stringify(mapa) }, { transaction: t });
@@ -531,7 +554,8 @@ async function devolverStockVenta(sale, t, { employeeId = null, motivo = null } 
    * función que el egreso es lo que garantiza que entre exactamente lo que
    * salió, aunque después alguien cambie cómo se expande.
    */
-  const requerido = await requerimientos(items, t, { trabar: false });
+  // Trabadas en orden de id: sin esto, anular mientras otra caja vende las mismas prendas se cruza (40P01).
+  const requerido = await requerimientos(items, t, { trabar: true });
 
   for (const fila of requerido.values()) {
     for (const o of fila.origenes) {
@@ -610,5 +634,5 @@ async function nombreDeLocal(locationId, t) {
 module.exports = {
   quienesApartan,
   descontarStockVenta, devolverStockVenta, reservarStockVenta, liberarReservaVenta,
-  trabarVariantes, requerimientos, MINIMO,
+  trabarVariantes, trabarVenta, requerimientos, MINIMO,
 };

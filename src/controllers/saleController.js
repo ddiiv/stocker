@@ -3,11 +3,11 @@ const { Op } = require('sequelize');
 const sequelize = require('../config/database');
 const { Sale, SaleItem, SalePayment, PaymentMethod, ProductVariant, Product, Employee, BusinessLocation, Business, BusinessCuit, Client, Invoice, CashShift } = require('../models');
 const { citar } = require('../utils/sqlHelpers');
-const { nextSaleNumber, crearConNumero } = require('../services/invoiceNumberService');
+const { nextSaleNumber, crearConNumero, choqueDeClaveOperacion } = require('../services/invoiceNumberService');
 const { calcularPagos } = require('../services/paymentService');
 const { cargarVenta, registrarMovimiento, redondear } = require('../services/creditService');
 const {
-  descontarStockVenta, devolverStockVenta, reservarStockVenta, liberarReservaVenta, trabarVariantes, requerimientos,
+  descontarStockVenta, devolverStockVenta, reservarStockVenta, liberarReservaVenta, trabarVariantes, trabarVenta, requerimientos,
 } = require('../services/saleStockService');
 const { turnoAbierto } = require('../services/cashService');
 const { esAdministradorTotal } = require('../middleware/auth');
@@ -205,7 +205,8 @@ async function contextoEditabilidad(ventas, auth, t = null, { trabarTurnos = fal
     ? await CashShift.findAll({
       where: { businessId: auth.businessId, employeeId: cobradores, estado: 'abierto' },
       order: [['abiertoEn', 'DESC']],
-      ...opt, ...(t && trabarTurnos ? { lock: t.LOCK.UPDATE } : {}),
+      // SHARE y no UPDATE: entre ventas no se frenan, y el cierre (UPDATE) espera a las que están en curso.
+      ...opt, ...(t && trabarTurnos ? { lock: t.LOCK.SHARE } : {}),
     })
     : [];
   const turnoDe = new Map();
@@ -267,6 +268,60 @@ function errorNoEditable(motivo, venta, ctx) {
     status, detalles: { codigo: 'VENTA_NO_EDITABLE', motivo },
   });
 }
+
+/*
+ * Cobrar o anular una venta es cosa del local que la hizo, como editarla: la plata
+ * entraría a la caja de este empleado y el stock saldría de otro local.
+ *
+ * No usa `errorNoEditable`: ese arma sus mensajes con el contexto de la edición
+ * (`ctx.facturaDe`) y acá no hay. Una venta vieja sin local no se bloquea (a
+ * diferencia de editarSale) para no trabar las fiadas de antes; el dueño no tiene local.
+ */
+async function exigirMismoLocal(sale, auth, t) {
+  if (!auth.employeeId || !sale.locationId) return;
+  const emp = await Employee.findOne({
+    where: { id: auth.employeeId, businessId: auth.businessId }, attributes: ['locationId'], transaction: t,
+  });
+  if (emp?.locationId !== sale.locationId) {
+    throw Object.assign(
+      new Error('Esta venta es de otro local: sólo se cobra o se anula desde el local que la hizo.'),
+      { status: 403, detalles: { codigo: 'VENTA_NO_EDITABLE', motivo: 'otro local' } },
+    );
+  }
+}
+
+/*
+ * La clave de idempotencia que manda el POS (opcional: sin ella todo funciona como
+ * siempre, que es lo que hacen el puente mayorista y los scripts). Va en el cuerpo y
+ * no en un header porque el puente llama a createSale con un req armado a mano.
+ */
+function claveDe(body) {
+  const clave = body?.claveOperacion;
+  if (clave === undefined || clave === null) return null;
+  if (typeof clave !== 'string' || !/^[A-Za-z0-9-]{16,64}$/.test(clave)) {
+    throw Object.assign(new Error('La clave de operación no es válida: 16 a 64 letras, números o guiones.'), { status: 400 });
+  }
+  return clave;
+}
+
+// La venta tal como la devuelve el alta.
+const ventaDeAlta = (id) => Sale.findByPk(id, {
+  include: [
+    { model: SaleItem, as: 'items' },
+    { association: 'cliente' },
+    { association: 'empleado', attributes: ['id', 'nombre', 'apellido'] },
+  ],
+});
+
+// La venta tal como la devuelve el cobro.
+const ventaDeCobro = (id) => Sale.findByPk(id, {
+  include: [
+    { model: SaleItem, as: 'items' },
+    { association: 'pagos' },
+    { association: 'cliente' },
+    { association: 'empleado', attributes: ['id', 'nombre', 'apellido'] },
+  ],
+});
 
 // La venta con todo lo que muestra el detalle, más lo que dice si se puede editar.
 async function detalleDeVenta(where, auth) {
@@ -727,8 +782,39 @@ async function armarVenta({ businessId, locationId, items, descuentoPct = 0, des
 
 // POST /api/sales
 const createSale = async (req, res, next) => {
+  /*
+   * Fiar es la función que separa al Enterprise: se controla acá y no en la
+   * ruta porque POST /sales sirve para los dos tipos de venta.
+   *
+   * Va ANTES de abrir la transacción: `tieneFeature` lee (y puede escribir: fin del
+   * trial, plan pendiente) con su propia conexión, y pedirla con la de la venta
+   * ocupada es lo que deja el pool trabado cuando varias cajas venden a la vez.
+   */
+  if (req.body?.condicionPago === 'cuenta_corriente' && req.body?.tipo !== 'cotizacion') {
+    try {
+      const { tieneFeature } = require('../services/planService');
+      const { FEATURES } = require('../config/planes');
+      if (!(await tieneFeature(req.auth.businessId, FEATURES.CUENTAS_CORRIENTES))) {
+        throw Object.assign(
+          new Error('Las ventas en cuenta corriente están incluidas en el Plan Enterprise.'),
+          { status: 402, motivo: 'plan', feature: FEATURES.CUENTAS_CORRIENTES }
+        );
+      }
+    } catch (e) { return next(e); }
+  }
+
   const t = await sequelize.transaction();
   try {
+    // Un reintento (corte de red, timeout del proxy) devuelve la venta que ya se registró, sin tocar nada más.
+    const clave = claveDe(req.body);
+    const previa = clave && await Sale.findOne({
+      where: { businessId: req.auth.businessId, claveOperacion: clave }, attributes: ['id'], transaction: t,
+    });
+    if (previa) {
+      await t.rollback();
+      return res.json({ ...(await ventaDeAlta(previa.id)).toJSON(), repetida: true });
+    }
+
     const {
       tipo = 'venta', fecha, clientId, locationId: locationIdPedido, items = [],
       descuentoPct = 0, descuentoMonto, estado, medioPago, notas, cotizacionId,
@@ -793,19 +879,6 @@ const createSale = async (req, res, next) => {
       ? 'cuenta_corriente'
       : 'contado';
     const esFiado = condicionPago === 'cuenta_corriente';
-
-    // Fiar es la función que separa al Enterprise: se controla acá y no en la
-    // ruta porque POST /sales sirve para los dos tipos de venta.
-    if (esFiado) {
-      const { tieneFeature } = require('../services/planService');
-      const { FEATURES } = require('../config/planes');
-      if (!(await tieneFeature(req.auth.businessId, FEATURES.CUENTAS_CORRIENTES))) {
-        throw Object.assign(
-          new Error('Las ventas en cuenta corriente están incluidas en el Plan Enterprise.'),
-          { status: 402, motivo: 'plan', feature: FEATURES.CUENTAS_CORRIENTES }
-        );
-      }
-    }
 
     if (esFiado && !clientId) {
       throw Object.assign(
@@ -912,9 +985,10 @@ const createSale = async (req, res, next) => {
       // Sin turno abierto la venta no tiene contra qué arquearse: el efectivo
       // entraría a una caja que nadie rinde. Las cotizaciones no cobran, así
       // que no lo necesitan.
+      // Se traba en compartido hasta el commit: el cierre de esta caja espera a que la venta
+      // termine (y la cuente), o si gana él, la venta no encuentra turno abierto y da 409.
       if (tipo !== 'cotizacion') {
-        const { turnoAbierto } = require('../services/cashService');
-        const turno = await turnoAbierto(req.auth.employeeId, req.auth.businessId);
+        const turno = await turnoAbierto(req.auth.employeeId, req.auth.businessId, t, { trabar: 'compartido' });
         if (!turno) {
           throw Object.assign(
             new Error('Necesitás abrir tu turno de caja antes de vender.'),
@@ -984,7 +1058,7 @@ const createSale = async (req, res, next) => {
     // Una cotización tampoco cobra: es un presupuesto. Si llegaran `pagos`
     // se guardarían líneas de cobro sobre plata que nadie entregó.
     const { lineas, recargoPagos, totalCobrado, resumen } =
-      await calcularPagos(esFiado || tipo === 'cotizacion' || enEsperaPedida ? null : pagos, total, req.auth.businessId);
+      await calcularPagos(esFiado || tipo === 'cotizacion' || enEsperaPedida ? null : pagos, total, req.auth.businessId, t);
 
     /*
      * El número se toma reintentando: dos cajas cobrando a la vez leían el
@@ -999,6 +1073,7 @@ const createSale = async (req, res, next) => {
       employeeId,
       clientId:    clientId || null,
       numero, tipo,
+      claveOperacion: clave,
       /*
        * Una cotización ya NO aparta un número de venta.
        *
@@ -1089,13 +1164,7 @@ const createSale = async (req, res, next) => {
 
     await t.commit();
 
-    const full = await Sale.findByPk(sale.id, {
-      include: [
-        { model: SaleItem, as: 'items' },
-        { association: 'cliente' },
-        { association: 'empleado', attributes: ['id', 'nombre', 'apellido'] },
-      ],
-    });
+    const full = await ventaDeAlta(sale.id);
     // Notificaciones (asíncrono, no bloquea la respuesta). Una venta en espera
     // todavía no se vendió: el aviso sale cuando se cobra.
     if (!enEsperaPedida) notifySaleAsync(sale.id, req.auth.businessId);
@@ -1134,6 +1203,18 @@ const createSale = async (req, res, next) => {
      * devolver 500, no dejar sin servicio a todos los negocios.
      */
     await t.rollback().catch(() => {});
+    /*
+     * Dos pedidos con la misma clave a la vez: el segundo esperó en el índice a que el
+     * primero confirmara y chocó. Es la misma venta, no un error.
+     */
+    if (choqueDeClaveOperacion(error)) {
+      try {
+        const ya = await Sale.findOne({
+          where: { businessId: req.auth.businessId, claveOperacion: req.body.claveOperacion }, attributes: ['id'],
+        });
+        if (ya) return res.json({ ...(await ventaDeAlta(ya.id)).toJSON(), repetida: true });
+      } catch (e) { return next(e); }
+    }
     next(error);
   }
 };
@@ -1152,6 +1233,18 @@ const createSale = async (req, res, next) => {
 const cobrarSale = async (req, res, next) => {
   const t = await sequelize.transaction();
   try {
+    const clave = claveDe(req.body);
+
+    // Mismo criterio que al vender: si cobra un empleado, la plata entra a su
+    // caja. El turno es lo primero que se traba (en compartido, hasta el commit): el
+    // cierre de esa caja espera a este cobro, o si gana él, el turno ya no está abierto.
+    // Orden de trabas: turno → venta → cliente → variantes → filas de stock, igual que al
+    // vender. El 409 de "sin turno" se da más abajo, donde siempre estuvo, para no cambiar
+    // qué error se ve primero.
+    const turno = req.auth.employeeId
+      ? await turnoAbierto(req.auth.employeeId, req.auth.businessId, t, { trabar: 'compartido' })
+      : null;
+
     // Sin `include`: el lock de fila no se lleva bien con el LEFT JOIN de los
     // ítems. El helper de stock los busca por su cuenta dentro de la misma
     // transacción.
@@ -1160,6 +1253,16 @@ const cobrarSale = async (req, res, next) => {
       transaction: t, lock: t.LOCK.UPDATE,
     });
     if (!sale) throw Object.assign(new Error('Venta no encontrada.'), { status: 404 });
+    // Si la mercadería ya salió (una fiada de otro local), cobrar sólo mueve plata a la caja de
+    // quien cobra: se puede desde cualquier local. Si falta descontarla, sale de ESTE local.
+    if (!sale.stockDescontado) await exigirMismoLocal(sale, req.auth, t);
+
+    // Reintento de un cobro que ya se aplicó: se devuelve lo que quedó, sin cobrar dos veces.
+    if (clave && sale.claveUltimoCambio === clave) {
+      await t.rollback();
+      return res.json({ ...(await ventaDeCobro(sale.id)).toJSON(), repetida: true });
+    }
+
     if (sale.tipo === 'cotizacion') {
       throw Object.assign(new Error('Una cotización no se cobra: convertila en venta primero.'), { status: 400 });
     }
@@ -1171,18 +1274,13 @@ const cobrarSale = async (req, res, next) => {
     const aCobrar = redondear(Number(sale.saldoPendiente) || Number(sale.total));
     if (aCobrar <= 0) throw Object.assign(new Error('Esta venta no tiene saldo pendiente.'), { status: 409 });
 
-    // Mismo criterio que al vender: si cobra un empleado, la plata entra a su
-    // caja, y sin turno abierto no hay caja contra la cual rendirla.
-    if (req.auth.employeeId) {
-      const { turnoAbierto } = require('../services/cashService');
-      const turno = await turnoAbierto(req.auth.employeeId, req.auth.businessId, t);
-      if (!turno) {
-        throw Object.assign(new Error('Necesitás abrir tu turno de caja antes de cobrar.'), { status: 409 });
-      }
+    // Sin turno abierto no hay caja contra la cual rendir el efectivo.
+    if (req.auth.employeeId && !turno) {
+      throw Object.assign(new Error('Necesitás abrir tu turno de caja antes de cobrar.'), { status: 409 });
     }
 
     const { lineas, recargoPagos, resumen } =
-      await calcularPagos(req.body?.pagos, aCobrar, req.auth.businessId);
+      await calcularPagos(req.body?.pagos, aCobrar, req.auth.businessId, t);
 
     if (lineas.length) {
       await SalePayment.bulkCreate(lineas.map((l) => ({ ...l, saleId: sale.id })), { transaction: t });
@@ -1201,7 +1299,28 @@ const cobrarSale = async (req, res, next) => {
       // cobrar otro empleado, y el efectivo va a la caja de ese otro.
       cobradoPorEmployeeId: req.auth.employeeId || null,
       enEspera: false,
+      ...(clave ? { claveUltimoCambio: clave } : {}),
     }, { transaction: t });
+
+    // Venta fiada: cobrarla cancela la deuda que había nacido con ella. Va antes que el
+    // stock porque el cliente se traba antes que las variantes (como al vender y al anular).
+    if (sale.condicionPago === 'cuenta_corriente' && sale.clientId) {
+      await registrarMovimiento({
+        businessId: req.auth.businessId,
+        clientId:   sale.clientId,
+        saleId:     sale.id,
+        employeeId: req.auth.employeeId || null,
+        tipo:       'pago',
+        monto:      aCobrar,
+        paymentMethodId: lineas.length === 1 ? lineas[0].paymentMethodId : null,
+        medioPago:  resumen || null,
+        notas:      `Cobro venta ${sale.numero}`,
+      }, t);
+    }
+
+    // Lo apartado y lo que se va a descontar, trabado de una vez y por id: soltar primero
+    // y trabar después cruza el orden con otra caja que vende las mismas prendas (40P01).
+    await trabarVenta(sale, sale.stockDescontado ? [] : await SaleItem.findAll({ where: { saleId: sale.id }, transaction: t }), t);
 
     // Una venta en espera tiene la mercadería apartada: se suelta justo antes de
     // descontarla, dentro de la misma transacción. El UPDATE que libera traba la
@@ -1226,31 +1345,9 @@ const cobrarSale = async (req, res, next) => {
       confirmarAltaStock: req.body?.confirmarAltaStock === true,
     });
 
-    // Venta fiada: cobrarla cancela la deuda que había nacido con ella.
-    if (sale.condicionPago === 'cuenta_corriente' && sale.clientId) {
-      await registrarMovimiento({
-        businessId: req.auth.businessId,
-        clientId:   sale.clientId,
-        saleId:     sale.id,
-        employeeId: req.auth.employeeId || null,
-        tipo:       'pago',
-        monto:      aCobrar,
-        paymentMethodId: lineas.length === 1 ? lineas[0].paymentMethodId : null,
-        medioPago:  resumen || null,
-        notas:      `Cobro venta ${sale.numero}`,
-      }, t);
-    }
-
     await t.commit();
 
-    const full = await Sale.findByPk(sale.id, {
-      include: [
-        { model: SaleItem, as: 'items' },
-        { association: 'pagos' },
-        { association: 'cliente' },
-        { association: 'empleado', attributes: ['id', 'nombre', 'apellido'] },
-      ],
-    });
+    const full = await ventaDeCobro(sale.id);
     notifySaleAsync(sale.id, req.auth.businessId);
     res.json(avisosStock.length ? { ...(full.toJSON ? full.toJSON() : full), avisosStock } : full);
   } catch (error) {
@@ -1319,6 +1416,7 @@ const anularSale = async (req, res, next) => {
       transaction: t, lock: t.LOCK.UPDATE,
     });
     if (!sale) throw Object.assign(new Error('Venta no encontrada.'), { status: 404 });
+    await exigirMismoLocal(sale, req.auth, t);
     if (sale.estado === 'cancelado') {
       throw Object.assign(new Error('Esta venta ya está anulada.'), { status: 409 });
     }
@@ -1385,6 +1483,9 @@ const anularSale = async (req, res, next) => {
         notas:      `Anulación venta ${sale.numero}: ${motivo}`.slice(0, 255),
       }, t);
     }
+
+    // Lo apartado y lo que se va a devolver, trabado de una vez y por id (ver cobrarSale).
+    await trabarVenta(sale, sale.stockDescontado ? await SaleItem.findAll({ where: { saleId: sale.id }, transaction: t }) : [], t);
 
     // Si estaba en espera, lo apartado vuelve a estar vendible.
     const libero = await liberarReservaVenta(sale, t);
@@ -1469,11 +1570,25 @@ const editarSale = async (req, res, next) => {
       throw Object.assign(new Error('Una venta no se pasa a fiada desde la edición: anulala y hacela de nuevo.'), { status: 400 });
     }
 
+    const clave = claveDe(req.body);
+    const editor = req.auth.employeeId || null;
+
+    // Mismo criterio que al vender o cobrar: la plata y el stock de un empleado van con su turno.
+    // Es lo primero que se traba, en compartido: ver cobrarSale.
+    const turnoEditor = editor ? await turnoAbierto(editor, req.auth.businessId, t, { trabar: 'compartido' }) : null;
+
     // Sin `include`: FOR UPDATE no se lleva bien con el LEFT JOIN (ver anularSale).
     const sale = await Sale.findOne({ where: dondeVenta(req), transaction: t, lock: t.LOCK.UPDATE });
     if (!sale) throw Object.assign(new Error('Venta no encontrada.'), { status: 404 });
 
-    // Trabar el turno de quien cobró serializa esta edición contra el cierre de esa caja.
+    // Reintento de una edición que ya se aplicó: se devuelve lo que quedó, sin editar dos veces.
+    if (clave && sale.claveUltimoCambio === clave) {
+      await t.rollback();
+      return res.json({ ...(await detalleDeVenta({ id: sale.id }, req.auth)), repetida: true });
+    }
+
+    // Trabar (en compartido) el turno de quien cobró serializa esta edición contra el cierre de esa caja.
+    // Recién se sabe cuál es después de leer la venta; es seguro porque FOR SHARE no se cruza con otra venta.
     const ctx = await contextoEditabilidad([sale], req.auth, t, { trabarTurnos: true });
     const motivo = motivoNoEditable(sale, ctx);
     if (motivo) throw errorNoEditable(motivo, sale, ctx);
@@ -1485,9 +1600,7 @@ const editarSale = async (req, res, next) => {
       );
     }
 
-    const editor = req.auth.employeeId || null;
-    // Mismo criterio que al vender o cobrar: la plata y el stock de un empleado van con su turno.
-    if (editor && !(await turnoAbierto(editor, req.auth.businessId, t))) {
+    if (editor && !turnoEditor) {
       throw Object.assign(new Error('Necesitás abrir tu turno de caja antes de editar ventas.'), { status: 409 });
     }
 
@@ -1539,7 +1652,7 @@ const editarSale = async (req, res, next) => {
     await SaleItem.bulkCreate(calc.enrichedItems.map((i) => ({ ...i, saleId: sale.id })), { transaction: t });
 
     await SalePayment.destroy({ where: { saleId: sale.id }, transaction: t });
-    const pagos = quedaCobrada ? await calcularPagos(cobrar.pagos, calc.total, req.auth.businessId) : null;
+    const pagos = quedaCobrada ? await calcularPagos(cobrar.pagos, calc.total, req.auth.businessId, t) : null;
     if (pagos?.lineas.length) {
       await SalePayment.bulkCreate(pagos.lineas.map((l) => ({ ...l, saleId: sale.id })), { transaction: t });
     }
@@ -1563,6 +1676,7 @@ const editarSale = async (req, res, next) => {
       enEspera: quedaEnEspera,
       editadaEn: ahora,
       vecesEditada: (Number(sale.vecesEditada) || 0) + 1,
+      ...(clave ? { claveUltimoCambio: clave } : {}),
     }, { transaction: t });
 
     let altas = [];
@@ -1637,6 +1751,12 @@ const updateSaleStatus = async (req, res, next) => {
       transaction: t, lock: t.LOCK.UPDATE,
     });
     if (!sale) throw Object.assign(new Error('Venta no encontrada.'), { status: 404 });
+    await exigirMismoLocal(sale, req.auth, t);
+
+    // Una anulada ya devolvió el stock y dejó sus pagos: pasarla a pendiente y cobrarla de nuevo duplicaría los pagos y el arqueo.
+    if (sale.estado === 'cancelado') {
+      throw Object.assign(new Error('Una venta anulada no se reabre: hacela de nuevo.'), { status: 409 });
+    }
 
     /*
      * Una venta cobrada no se reabre por acá.

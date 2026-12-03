@@ -2084,6 +2084,18 @@ const Sale = db.define('Sale', {
   reservaStock: { type: DataTypes.TEXT, allowNull: true },
   editadaEn:    { type: DataTypes.DATE, allowNull: true },
   vecesEditada: { type: DataTypes.INTEGER, allowNull: true, defaultValue: 0 },
+  /*
+   * Idempotencia: lo que permite reintentar un pedido cortado sin duplicarlo.
+   *
+   * `claveOperacion` es la del alta: no se pisa nunca y tiene índice único
+   * (businessId, claveOperacion) parcial, creado en ensureColumns. Si el POST
+   * se repite con la misma clave, se devuelve la venta que ya existe.
+   * `claveUltimoCambio` es la del último PUT o cobro, sin índice: un reintento
+   * con la misma clave no se vuelve a aplicar. Van separadas porque con una sola
+   * un PUT pisaría la del alta, y el reintento tardío del POST crearía otra venta.
+   */
+  claveOperacion:    { type: DataTypes.STRING(64), allowNull: true },
+  claveUltimoCambio: { type: DataTypes.STRING(64), allowNull: true },
   esMayorista:  { type: DataTypes.BOOLEAN, defaultValue: false },
   subtotal:     { type: DataTypes.DECIMAL(12,2), defaultValue: 0 },
   descuentoPct: { type: DataTypes.DECIMAL(5,2), defaultValue: 0 },

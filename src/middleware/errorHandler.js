@@ -121,6 +121,21 @@ const errorHandler = (err, req, res, next) => { // eslint-disable-line no-unused
     });
   }
 
+  /*
+   * Abrazo mortal (40P01) o fallo de serialización (40001) de Postgres.
+   *
+   * Dos cajas que tocan las mismas prendas pueden esperarse en cruz; Postgres
+   * mata a una y la otra sigue. Los handlers de venta deshacen su transacción
+   * en el catch, así que no quedó nada a medias y reintentar es seguro. Un 500
+   * "error interno" haría pensar que la venta se guardó.
+   */
+  if (['40P01', '40001'].includes(err.original?.code || err.parent?.code)) {
+    return res.status(409).json({
+      message: 'Otra caja estaba usando las mismas prendas, volvé a intentar: no se guardó nada.',
+      codigo: 'REINTENTAR',
+    });
+  }
+
   if (err.name === 'SequelizeValidationError' || err.name === 'SequelizeUniqueConstraintError') {
     /*
      * Se muestra en `message`, no sólo en `errors`. Antes el cuerpo decía

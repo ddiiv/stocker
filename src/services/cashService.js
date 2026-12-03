@@ -39,13 +39,18 @@ class ErrorCaja extends Error {
 /** Turno abierto del empleado, o null. */
 // La transacción es opcional: quien registra un movimiento dentro de una
 // transacción necesita leer el turno con la misma vista de la base.
-// `trabar` toma la fila del turno hasta el commit: es lo que serializa una
-// edición de venta contra el cierre de esa caja.
+// `trabar` toma la fila del turno hasta el commit y es lo que serializa una venta
+// contra el cierre de esa caja. `true` es FOR UPDATE (el cierre); 'compartido' es
+// FOR SHARE (las ventas): entre sí no se frenan, y el cierre espera a todas las
+// que están en curso. Si el cierre gana, la venta relee el turno ya cerrado.
 async function turnoAbierto(employeeId, businessId, transaction = null, { trabar = false } = {}) {
   return CashShift.findOne({
     where: { employeeId, businessId, estado: 'abierto' },
     order: [['abiertoEn', 'DESC']],
-    ...(transaction ? { transaction, ...(trabar ? { lock: transaction.LOCK.UPDATE } : {}) } : {}),
+    ...(transaction ? {
+      transaction,
+      ...(trabar ? { lock: trabar === 'compartido' ? transaction.LOCK.SHARE : transaction.LOCK.UPDATE } : {}),
+    } : {}),
   });
 }
 
