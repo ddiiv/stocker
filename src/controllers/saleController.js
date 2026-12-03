@@ -1,4 +1,5 @@
 const path = require('path');
+const crypto = require('crypto');
 const { Op } = require('sequelize');
 const sequelize = require('../config/database');
 const { Sale, SaleItem, SaleCambio, SalePayment, PaymentMethod, ProductVariant, Product, Employee, BusinessLocation, Business, BusinessCuit, Client, Invoice, CashShift } = require('../models');
@@ -37,11 +38,11 @@ async function notifySaleAsync(saleId, businessId) {
   try {
     const sale = await Sale.findByPk(saleId, {
       include: [
-        { model: SaleItem, as: 'items' },
+        { model: SaleItem, as: 'items', separate: true, order: [['id', 'ASC']] },
         { association: 'cliente' },
         // Los pagos, porque el PDF imprime a qué CUIT entró cada cobro que no
         // fue al cajón. Sin esto el que recibe el mail no ve el destinatario.
-        { association: 'pagos' },
+        { association: 'pagos', separate: true, order: [['id', 'ASC']] },
       ],
     });
     // Una venta en espera todavía no es una venta: se avisa recién al cobrarla.
@@ -333,9 +334,14 @@ function claveDe(body) {
 }
 
 // La venta tal como la devuelve el alta.
+/*
+ * `separate` en los ítems: con el JOIN, cada fila de ítem repite TODAS las columnas de la venta, y una
+ * venta en espera lleva su foto de lo apartado (`reservaStock`, ~150 KB con 10.000 prendas): 10.000 filas
+ * × 150 KB eran ~1,5 GB leídos por pedido.
+ */
 const ventaDeAlta = (id) => Sale.findByPk(id, {
   include: [
-    { model: SaleItem, as: 'items' },
+    { model: SaleItem, as: 'items', separate: true, order: [['id', 'ASC']] },
     { association: 'cliente' },
     { association: 'empleado', attributes: ['id', 'nombre', 'apellido'] },
   ],
@@ -344,8 +350,8 @@ const ventaDeAlta = (id) => Sale.findByPk(id, {
 // La venta tal como la devuelve el cobro.
 const ventaDeCobro = (id) => Sale.findByPk(id, {
   include: [
-    { model: SaleItem, as: 'items' },
-    { association: 'pagos' },
+    { model: SaleItem, as: 'items', separate: true, order: [['id', 'ASC']] },
+    { association: 'pagos', separate: true, order: [['id', 'ASC']] },
     { association: 'cliente' },
     { association: 'empleado', attributes: ['id', 'nombre', 'apellido'] },
   ],
@@ -356,8 +362,9 @@ async function detalleDeVenta(where, auth) {
   const sale = await Sale.findOne({
     where,
     include: [
-      { model: SaleItem, as: 'items' },
-      { association: 'pagos' },
+      // `separate`: con dos hasMany en el mismo JOIN salen items × pagos filas (producto cartesiano).
+      { model: SaleItem, as: 'items', separate: true, order: [['id', 'ASC']] },
+      { association: 'pagos', separate: true, order: [['id', 'ASC']] },
       { association: 'cliente' },
       { association: 'empleado', attributes: ['id', 'nombre', 'apellido'] },
       { association: 'local', attributes: ['id', 'nombre', 'direccion'] },
@@ -430,7 +437,8 @@ const getSales = async (req, res, next) => {
     );
     const { count, rows } = await Sale.findAndCountAll({
       where, offset, limit: tope,
-      attributes: { include: [[cantidadItems, 'cantidadItems']] },
+      // Sin `notas`: es texto libre (hasta 500 caracteres por venta) y la tabla no lo muestra; el detalle sí lo trae.
+      attributes: { include: [[cantidadItems, 'cantidadItems']], exclude: ['notas'] },
       include: [
         { association: 'cliente', attributes: ['id', 'nombre', 'apellido', 'cuit'] },
         { association: 'empleado', attributes: ['id', 'nombre', 'apellido'] },
@@ -1107,18 +1115,36 @@ const createSale = async (req, res, next) => {
       await calcularPagos(esFiado || tipo === 'cotizacion' || enEsperaPedida ? null : pagos, total, req.auth.businessId, t);
 
     /*
-     * El número se toma reintentando: dos cajas cobrando a la vez leían el
-     * mismo último número y la segunda moría contra el índice único con un
-     * error de base en crudo.
+     * El número de verdad se toma AL FINAL, justo antes del commit.
+     *
+     * Antes se tomaba acá, y el índice único (negocio, número) quedaba retenido
+     * hasta el commit: una caja que llegaba después esperaba, sin poder avanzar,
+     * a que esta venta terminara de esperar sus variantes y escribir su stock.
+     * Con ventas grandes, las demás cajas se quedaban paradas segundos, y con
+     * varias cajas vendiendo las mismas prendas el choque se encadenaba hasta
+     * agotar los reintentos (409 NUMERO_OCUPADO).
+     *
+     * Mientras tanto la venta lleva un número provisional: no empieza con V- ni
+     * COT-, así que `ultimoCorrelativo` no lo cuenta, y es único para el índice.
+     * Los motivos de stock que lo nombran se corrigen al final, ver abajo.
      */
-    const sale = await crearConNumero(
-      (saltar) => nextSaleNumber(req.auth.businessId, tipo, saltar, t),
-      async (numero, sp) => Sale.create({
+    const provisorio = `TMP-${crypto.randomBytes(6).toString('hex')}`;
+    /*
+     * Una fiada traba al cliente ANTES de crear la venta.
+     *
+     * El INSERT de la venta toma KEY SHARE sobre la fila del cliente (clave foránea) y `cargarVenta` la
+     * pide después FOR UPDATE: con varias fiadas al mismo cliente a la vez, cada una espera el KEY SHARE
+     * de las demás (40P01). Antes lo evitaba el índice del número, que las hacía esperar en fila.
+     */
+    if (esFiado && clientId) {
+      await Client.findOne({ where: { id: clientId, businessId: req.auth.businessId }, attributes: ['id'], lock: t.LOCK.UPDATE, transaction: t });
+    }
+    const sale = await Sale.create({
       businessId:  req.auth.businessId,
       locationId:  locationId || null,
       employeeId,
       clientId:    clientId || null,
-      numero, tipo,
+      numero: provisorio, tipo,
       claveOperacion: clave,
       /*
        * Una cotización ya NO aparta un número de venta.
@@ -1150,10 +1176,8 @@ const createSale = async (req, res, next) => {
       notas,
       cotizacionId: cotizacionId || null,
       fecha:       fecha || new Date().toISOString().slice(0, 10),
-      }, { transaction: sp || t }),
-      { transaction: t },
-    );
-    const numero = sale.numero;
+    }, { transaction: t });
+    const numero = provisorio;
 
     await SaleItem.bulkCreate(enrichedItems.map((i) => ({ ...i, saleId: sale.id })), { transaction: t });
 
@@ -1172,15 +1196,16 @@ const createSale = async (req, res, next) => {
      * cuenta habilitada y crédito disponible: si no lo tiene, la venta entera
      * se cae antes de descontar stock.
      */
+    let cargo = null;
     if (esFiado) {
-      await cargarVenta({
+      ({ movimiento: cargo } = await cargarVenta({
         saleId:     sale.id,
         clientId,
         businessId: req.auth.businessId,
         employeeId,
         monto:      total,
         numero,
-      }, t);
+      }, t));
     }
 
     /*
@@ -1193,6 +1218,7 @@ const createSale = async (req, res, next) => {
       */
     let altas = [];
     let avisosStock = [];
+    let movimientoIds = [];
     if (sacaMercaderia) {
       const r = await descontarStockVenta(sale, t, {
         employeeId,
@@ -1201,12 +1227,40 @@ const createSale = async (req, res, next) => {
       });
       altas = r.altas || [];
       avisosStock = r.avisos || [];
+      movimientoIds = r.movimientoIds || [];
     } else if (enEsperaPedida) {
       // Apartada, no descontada: sale del estante recién al cobrarla.
       const r = await reservarStockVenta(sale, t, { employeeId, confirmarAltaStock });
       altas = r.altas || [];
       avisosStock = r.avisos || [];
+      movimientoIds = r.movimientoIds || [];
     }
+
+    /*
+     * Ahora sí, el número de verdad: lo último antes del commit, cuando la
+     * transacción ya tiene todos sus otros locks y el índice queda retenido sólo
+     * lo que tarda el commit. Quien espera ese índice no tiene nada que esta venta
+     * necesite, así que no puede haber un ciclo. Si algo falla, rollback: un
+     * provisorio nunca queda guardado.
+     */
+    let numeroReal;
+    await crearConNumero(
+      (saltar) => nextSaleNumber(req.auth.businessId, tipo, saltar, t),
+      async (n, sp) => {
+        await Sale.update({ numero: n }, { where: { id: sale.id }, transaction: sp });
+        numeroReal = n;
+      },
+      { transaction: t },
+    );
+    sale.setDataValue('numero', numeroReal);
+    // Los motivos del libro llevan el número: se corrigen por id (un UPDATE por tramo, sin recorrer la tabla).
+    for (const ids of stockService.tramos(movimientoIds)) {
+      await sequelize.query(
+        `UPDATE ${citar('stock_movements')} SET ${citar('motivo')} = REPLACE(${citar('motivo')}, :tmp, :n) WHERE ${citar('id')} IN (:ids)`,
+        { replacements: { tmp: provisorio, n: numeroReal, ids }, transaction: t },
+      );
+    }
+    if (cargo) await cargo.update({ notas: `Venta ${numeroReal} fiada` }, { transaction: t });
 
     await t.commit();
 
@@ -1566,7 +1620,7 @@ const anularSale = async (req, res, next) => {
     await t.commit();
 
     const full = await Sale.findByPk(sale.id, {
-      include: [{ model: SaleItem, as: 'items' }, { association: 'empleado', attributes: ['id', 'nombre', 'apellido'] }],
+      include: [{ model: SaleItem, as: 'items', separate: true, order: [['id', 'ASC']] }, { association: 'empleado', attributes: ['id', 'nombre', 'apellido'] }],
     });
     res.json({
       ok: true,
@@ -1952,7 +2006,11 @@ const downloadTicket = async (req, res, next) => {
     const sale = await Sale.findOne({
       where: dondeVenta(req),
       // `pagos` alimenta el desglose por medio de pago del ticket.
-      include: [{ model: SaleItem, as: 'items' }, { association: 'cliente' }, { association: 'pagos' }],
+      include: [
+        { model: SaleItem, as: 'items', separate: true, order: [['id', 'ASC']] },
+        { association: 'cliente' },
+        { association: 'pagos', separate: true, order: [['id', 'ASC']] },
+      ],
     });
     if (!sale) return res.status(404).json({ message: 'Venta no encontrada.' });
 

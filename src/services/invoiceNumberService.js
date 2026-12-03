@@ -191,6 +191,8 @@ async function crearConNumero(generarNumero, crear, { transaction = null, intent
   );
   error.status = 409;
   error.codigo = 'NUMERO_OCUPADO';
+  // El manejador de errores sólo copia `detalles`: sin esto el 409 llega sin código y el POS no lo distingue.
+  error.detalles = { codigo: 'NUMERO_OCUPADO' };
   error.cause = ultimoError;
   throw error;
 }

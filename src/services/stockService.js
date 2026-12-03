@@ -11,9 +11,10 @@
  * Excel y devoluciones. Ningún otro archivo hace `variant.update({ stock })`.
  */
 
-const { Op, literal } = require('sequelize');
+const { Op, literal, TableHints } = require('sequelize');
 const { db, ProductVariant, VariantStock, BusinessLocation, StockMovement, Employee, Product } = require('../models');
 const { CON_STOCK } = require('../config/lugares');
+const { citar } = require('../utils/sqlHelpers');
 
 /*
  * A qué local va un movimiento que no lo aclara.
@@ -141,6 +142,17 @@ async function filaDe(variantId, locationId, businessId, t) {
    * detrás. Con la transacción propia la relectura corre en la misma conexión.
    */
   if (!t) return db.transaction((tx) => filaDe(variantId, locationId, businessId, tx));
+  /*
+   * Primero se busca, y sólo si no está se crea.
+   *
+   * `findOrCreate` abre siempre un SAVEPOINT (SELECT + RELEASE) y cada uno deja
+   * un subxid con su lock: con 10.000 líneas eran 10.000 subtransacciones en una
+   * sola venta (superlineal, y "out of shared memory" 53200 en Postgres).
+   */
+  const existente = await VariantStock.findOne({
+    where: { productVariantId: variantId, locationId }, transaction: t, lock: t.LOCK.UPDATE,
+  });
+  if (existente) return existente;
   const [fila] = await VariantStock.findOrCreate({
     where: { productVariantId: variantId, locationId },
     defaults: { productVariantId: variantId, locationId, businessId, stock: 0 },
@@ -527,6 +539,247 @@ async function repartirDescuentoOnline(variantId, businessId, cantidad, t = null
   return { alcanza: restante <= 0, falta: restante, reparto };
 }
 
+/*
+ * ── Escritura en lote (las ventas grandes) ─────────────────────────
+ *
+ * Una venta de 10.000 líneas hacía unas 180.000 consultas en serie: `mover`
+ * por línea. `moverLote` hace lo mismo con un número fijo de consultas por
+ * venta, y deja el MISMO libro: un movimiento por línea, con su saleItemId y
+ * la cadena stockAnterior → stockNuevo en el orden de las líneas. Se puede
+ * porque las filas quedan trabadas (`filasDe`): nadie más las toca mientras
+ * se calcula en memoria, así que lo que hoy se relee tras cada UPDATE ya se
+ * sabe. `mover` queda para los caminos de a una prenda (ajustes, Excel,
+ * depósito, reposición).
+ */
+const TRAMO = 1000; // también es el tope de filas por INSERT de SQL Server
+
+/*
+ * La opción de lectura que traba hasta el commit.
+ *
+ * El dialecto mssql de Sequelize ignora `lock` (supports.lock = false): sin esto
+ * las "filas trabadas" de un lote se leían sin trabar y una reserva de ML a la vez
+ * podía dejar el cálculo en memoria desfasado. En SQL Server el equivalente es el
+ * hint UPDLOCK; en Postgres sigue siendo FOR UPDATE / NO KEY UPDATE.
+ */
+const conLock = (t, nivel = t.LOCK.UPDATE) => (db.getDialect() === 'mssql' ? { tableHint: TableHints.UPDLOCK } : { lock: nivel });
+
+function tramos(arr, n = TRAMO) {
+  const out = [];
+  for (let i = 0; i < arr.length; i += n) out.push(arr.slice(i, i + n));
+  return out;
+}
+
+/*
+ * Las filas de stock de muchas variantes en un local, trabadas y en orden de variante.
+ *
+ * Las que faltan se crean en cero, igual que `filaDe` (salvo con `crear: false`). En Postgres se hace en
+ * una sentencia (ON CONFLICT DO NOTHING) y se vuelve a leer con lock; SQL Server
+ * no tiene `ignoreDuplicates`, ahí se crean de a una con `filaDe`.
+ *
+ * @returns {Promise<Map<number, {id:number, stock:number, reservado:number}>>} por variante
+ */
+async function filasDe(variantIds, locationId, businessId, t, { crear = true } = {}) {
+  const ids = [...new Set(variantIds)].sort((a, b) => a - b);
+  const mapa = new Map();
+  if (!ids.length || !locationId) return mapa;
+
+  const leer = async (lista) => {
+    for (const tramo of tramos(lista, 5000)) {
+      const filas = await VariantStock.findAll({
+        where: { productVariantId: tramo, locationId },
+        attributes: ['id', 'productVariantId', 'stock', 'reservado'],
+        order: [['productVariantId', 'ASC']], ...conLock(t), transaction: t, raw: true,
+      });
+      for (const f of filas) mapa.set(f.productVariantId, { id: f.id, stock: Number(f.stock) || 0, reservado: Number(f.reservado) || 0 });
+    }
+  };
+  await leer(ids);
+
+  const faltan = ids.filter((id) => !mapa.has(id));
+  if (!faltan.length || !crear) return mapa;
+  if (db.getDialect() === 'postgres') {
+    for (const tramo of tramos(faltan)) {
+      await VariantStock.bulkCreate(
+        tramo.map((id) => ({ productVariantId: id, locationId, businessId, stock: 0 })),
+        { transaction: t, ignoreDuplicates: true },
+      );
+    }
+    await leer(faltan);
+  } else {
+    for (const id of faltan) {
+      const f = await filaDe(id, locationId, businessId, t);
+      mapa.set(id, { id: f.id, stock: Number(f.stock) || 0, reservado: Number(f.reservado) || 0 });
+    }
+  }
+  return mapa;
+}
+
+/*
+ * Un UPDATE por cada valor distinto de `n` en vez de uno por fila: las filas
+ * (id de variant_stocks) se agrupan por `n` y la condición la decide la base.
+ * Si toca menos filas que las esperadas se tira error y la venta hace rollback:
+ * con las filas trabadas no puede pasar, y si pasara no se puede seguir.
+ */
+async function actualizarPorGrupos(filaIdsPorN, armar, t) {
+  for (const [n, filaIds] of filaIdsPorN) {
+    for (const tramo of tramos(filaIds)) {
+      const { set, condicion } = armar(n);
+      const [tocadas] = await VariantStock.update(set, {
+        where: { id: tramo, [Op.and]: [literal(condicion)] }, transaction: t,
+      });
+      if (tocadas !== tramo.length) {
+        // Con las filas trabadas no pasa (Postgres, mssql con UPDLOCK); si pasara, 409 reintentable y no un 500 crudo.
+        throw Object.assign(
+          new Error('El stock cambió mientras se procesaba la operación y no se aplicó nada. Probá de nuevo.'),
+          { status: 409, codigo: 'STOCK_CONCURRENTE', detalle: `se esperaba tocar ${tramo.length} filas y se tocaron ${tocadas}` },
+        );
+      }
+    }
+  }
+}
+
+const agruparPorN = (pares) => {
+  const g = new Map();
+  for (const [n, id] of pares) { if (!g.has(n)) g.set(n, []); g.get(n).push(id); }
+  return g;
+};
+
+/*
+ * El total de cada variante, recalculado una vez por variante (no por línea) y
+ * en una sentencia por tramo. Recalcular y no sumar el delta: ver `recalcularTotal`.
+ */
+async function recalcularTotales(variantIds, t) {
+  const vs = citar('variant_stocks'); const pv = citar('product_variants');
+  const suma = literal(`(SELECT COALESCE(SUM(${vs}.${citar('stock')}), 0) FROM ${vs} WHERE ${vs}.${citar('productVariantId')} = ${pv}.${citar('id')})`);
+  for (const tramo of tramos([...variantIds])) {
+    await ProductVariant.update({ stock: suma }, { where: { id: tramo }, transaction: t });
+  }
+}
+
+/*
+ * Avisos de un lote: Mercado Libre por SKU y la tienda con UNA sentencia
+ * (en Postgres; en SQL Server no se avisa, igual que `avisarCambioDeStock`).
+ */
+async function avisarLote(businessId, variantes, t = null) {
+  const lista = [...variantes];
+  if (!lista.length) return;
+  try {
+    const ml = require('./mercadolibreService');
+    for (const v of lista) if (v.sku) ml.marcarParaSync(businessId, v.sku);
+  } catch { /* avisarle a ML nunca puede tumbar un movimiento de stock */ }
+  try {
+    if (db.getDialect() !== 'postgres') return;
+    await db.query("SELECT pg_notify('stock_cambio', $1::text || ':' || v::text) FROM unnest($2::int[]) v", {
+      bind: [String(businessId), lista.map((v) => v.id)], transaction: t,
+    });
+  } catch (e) {
+    const { log } = require('../utils/logger');
+    log.warn('stock', 'no se pudo avisar el cambio a la tienda', { businessId, motivo: e.message });
+  }
+}
+
+/**
+ * `mover` para muchas líneas de una vez (ventas y anulaciones).
+ *
+ * @param {Array<{variantId, delta, saleItemId, motivo}>} lineas  en el orden en que se quieren en el libro
+ * @returns {Promise<{movimientos: Array, filas: Map}>} filas = estado final por variante (stock, reservado)
+ */
+async function moverLote({ businessId, locationId = null, tipo, employeeId = null, lineas, sobreReservado = false, transaction: t }) {
+  if (!lineas.length) return { movimientos: [], filas: new Map() };
+
+  const local = locationId || await localPorDefecto(businessId, t);
+  if (!local) {
+    const err = new Error('El negocio no tiene ningún local cargado. Creá al menos uno para poder mover stock.');
+    err.status = 409;
+    throw err;
+  }
+
+  // Las mismas guardas que `mover` (feria y pack no llevan stock), con la misma prioridad: la primera línea que las rompa.
+  const ids = [...new Set(lineas.map((l) => l.variantId))];
+  const variantes = new Map();
+  for (const tramo of tramos(ids, 5000)) {
+    const vs = await ProductVariant.findAll({
+      where: { id: tramo }, attributes: ['id', 'sku', 'esPack'],
+      include: [{ model: Product, as: 'producto', attributes: ['id', 'esFeria'] }],
+      transaction: t, raw: true, nest: true,
+    });
+    for (const v of vs) variantes.set(v.id, v);
+  }
+  for (const l of lineas) {
+    const v = variantes.get(l.variantId);
+    if (v?.producto?.esFeria) {
+      const err = new Error('Los productos de evento no llevan stock: no se les puede registrar un movimiento.');
+      err.status = 409; err.codigo = 'FERIA_SIN_STOCK';
+      throw err;
+    }
+    if (v?.esPack) {
+      const err = new Error('Un pack no lleva stock propio: lo que hay se calcula con lo que '
+        + 'haya de las prendas que lleva adentro. Cargá o ajustá el stock de esas prendas.');
+      err.status = 409; err.codigo = 'PACK_SIN_STOCK_PROPIO';
+      throw err;
+    }
+  }
+
+  const filas = await filasDe(ids, local, businessId, t);
+
+  // El cálculo en memoria, línea por línea y en orden: es lo que `mover` leería tras el UPDATE de la línea anterior.
+  const corriente = new Map([...filas].map(([id, f]) => [id, f.stock]));
+  const neto = new Map();
+  const movimientos = [];
+  const fecha = new Date();
+  for (const l of lineas) {
+    const delta = Number(l.delta);
+    const anterior = corriente.get(l.variantId);
+    const nuevo = anterior + delta;
+    if (nuevo < 0) {
+      const err = new Error(`Quedaría en ${nuevo}: no se puede sacar más de lo que hay en el local.`);
+      err.status = 409;
+      err.disponible = anterior;
+      throw err;
+    }
+    if (delta < 0) {
+      const pide = -delta;
+      const f = filas.get(l.variantId);
+      if (!sobreReservado && anterior - f.reservado < pide) {
+        const libre = Math.max(0, anterior - f.reservado);
+        const err = new Error(`Quedaría en ${libre - pide}: hay ${anterior} en el local pero ${f.reservado} `
+          + 'están apartadas para pedidos online o ventas en espera que todavía no se despacharon.');
+        err.status = 409;
+        err.disponible = libre; err.enElLocal = anterior; err.reservado = f.reservado;
+        throw err;
+      }
+    }
+    corriente.set(l.variantId, nuevo);
+    neto.set(l.variantId, (neto.get(l.variantId) || 0) + delta);
+    movimientos.push({
+      productVariantId: l.variantId, locationId: local, employeeId, saleItemId: l.saleItemId ?? null, tipo,
+      cantidad: Math.abs(delta), stockAnterior: anterior, stockNuevo: nuevo,
+      motivo: (l.motivo || '').slice(0, 255), fechaMovimiento: fecha,
+    });
+  }
+
+  /*
+   * La escritura sigue decidiéndola la base (ver el comentario de `mover`): se
+   * agrupan las variantes por su delta neto y cada grupo es un UPDATE condicionado.
+   */
+  const grupos = agruparPorN([...neto].filter(([, d]) => d !== 0).map(([id, d]) => [d, filas.get(id).id]));
+  await actualizarPorGrupos(grupos, (d) => ({
+    set: { stock: literal(`stock + ${d}`) },
+    condicion: d >= 0 ? '1 = 1' : (sobreReservado ? `stock >= ${-d}` : `stock - reservado >= ${-d}`),
+  }), t);
+  await recalcularTotales(neto.keys(), t);
+
+  // En Postgres se piden los id de vuelta (quien llama puede necesitar corregir los motivos); en SQL Server no hace falta.
+  const devolver = db.getDialect() === 'postgres' ? { returning: ['id'] } : {};
+  const guardados = [];
+  for (const tramo of tramos(movimientos)) guardados.push(...await StockMovement.bulkCreate(tramo, { transaction: t, ...devolver }));
+
+  await avisarLote(businessId, ids.map((id) => ({ id, sku: variantes.get(id)?.sku })), t);
+
+  for (const [id, f] of filas) f.stock = corriente.get(id);
+  return { movimientos: guardados, filas };
+}
+
 /* ═══════════════════════════════════════════════════════════════════
  * Reservas
  *
@@ -772,7 +1025,7 @@ module.exports = {
   avisarCambioDeStock,
   // Reservas: apartar al vender, consumir al despachar. Ver el bloque de arriba.
   disponibleEn, reservar, liberarReserva, consumirReserva,
-  mover, stockEn, desglosePorVariante, transferir, localPorDefecto, resolverLocal,
+  mover, moverLote, filasDe, conLock, avisarLote, actualizarPorGrupos, agruparPorN, tramos, stockEn, desglosePorVariante, transferir, localPorDefecto, resolverLocal,
   recalcularTotal, esVarianteDeFeria, esVariantePack,
   localesQueAbastecenOnline, stockOnline, repartirDescuentoOnline,
 };

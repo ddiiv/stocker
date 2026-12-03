@@ -1,5 +1,5 @@
-const { Op } = require('sequelize');
-const { SaleItem, ProductVariant, Product, Sale, VariantStock, PedidoPlataforma, PedidoPlataformaItem } = require('../models');
+const { Op, literal } = require('sequelize');
+const { SaleItem, ProductVariant, Product, Sale, PedidoPlataforma, PedidoPlataformaItem } = require('../models');
 const { partesDeItem } = require('../utils/repartoItem');
 const stockService = require('./stockService');
 const packService = require('./packService');
@@ -77,8 +77,28 @@ async function requerimientos(items, t, { trabar = false } = {}) {
    * se junta el conjunto y después se traba en orden de id, siempre igual.
    */
   const pedidos = [];
+  /*
+   * Una consulta por todas las variantes (y otra por todos los packs), no una
+   * por línea: con 10.000 líneas eran más de 20.000 consultas en serie.
+   */
+  const variantes = new Map();
+  const ids = [...new Set(items.map((i) => Number(i.productVariantId)).filter(Boolean))];
+  for (const tramo of stockService.tramos(ids, 5000)) {
+    const vs = await ProductVariant.findAll({
+      where: { id: tramo }, attributes: ['id', 'sku', 'esPack'],
+      include: [{ model: Product, as: 'producto', attributes: ['id', 'esFeria'] }],
+      transaction: t, raw: true, nest: true,
+    });
+    for (const v of vs) variantes.set(v.id, v);
+  }
+  const componentes = await packService.componentesDe(
+    [...variantes.values()].filter((v) => v.esPack && !v.producto?.esFeria).map((v) => v.id), t,
+  );
+
   for (const item of items) {
     if (!item.productVariantId) continue;
+    const variant = variantes.get(Number(item.productVariantId));
+    if (!variant) continue;
 
     /*
      * Las líneas de evento no mueven inventario.
@@ -88,17 +108,14 @@ async function requerimientos(items, t, { trabar = false } = {}) {
      * mixta no rompa y, sobre todo, que la venta nunca llegue a
      * `stockService.mover`, que rechaza estas variantes como último resguardo.
      */
-    if (await stockService.esVarianteDeFeria(item.productVariantId, t)) continue;
-
-    const variant = await ProductVariant.findByPk(item.productVariantId, { transaction: t });
-    if (!variant) continue;
+    if (variant.producto?.esFeria) continue;
 
     if (!variant.esPack) {
       pedidos.push({ variantId: variant.id, cantidad: item.cantidad, item, pack: null });
       continue;
     }
 
-    const componentes = (await packService.componentesDe([variant.id], t)).get(variant.id) || [];
+    const comps = componentes.get(variant.id) || [];
     /*
      * Un pack sin composición no se puede vender.
      *
@@ -107,14 +124,14 @@ async function requerimientos(items, t, { trabar = false } = {}) {
      * el inventario no se enteraría. Que reviente acá, con el nombre del pack,
      * es la única forma de que alguien lo arregle.
      */
-    if (!componentes.length) {
+    if (!comps.length) {
       throw Object.assign(
         new Error(`El pack ${variant.sku} no tiene componentes cargados, así que no se sabe `
           + 'qué mercadería sacar. Cargá su composición en Stock › Packs antes de venderlo.'),
         { status: 409, codigo: 'PACK_SIN_COMPONENTES' },
       );
     }
-    for (const c of componentes) {
+    for (const c of comps) {
       pedidos.push({
         variantId: c.componenteVariantId,
         cantidad: item.cantidad * c.cantidad,
@@ -125,8 +142,7 @@ async function requerimientos(items, t, { trabar = false } = {}) {
   }
 
   // Ahora sí: trabadas en orden de id, el mismo para todas las ventas.
-  const ids = [...new Set(pedidos.map((p) => p.variantId))];
-  const porId = await trabarVariantes(ids, t, trabar);
+  const porId = await trabarVariantes(pedidos.map((p) => p.variantId), t, trabar);
 
   const mapa = new Map();
   for (const p of pedidos) {
@@ -150,12 +166,22 @@ async function requerimientos(items, t, { trabar = false } = {}) {
  * traban `product_variants` primero, y esa es la única forma de no cruzarse.
  */
 async function trabarVariantes(ids, t, trabar = true) {
+  /*
+   * Una consulta por tramo, no por variante. Postgres traba en el orden del
+   * ORDER BY (el LockRows va encima del Sort) y los tramos van ascendentes, así
+   * que el orden global sigue siendo el de id. Sin include, para no trabar también
+   * `products`. Devuelve objetos planos con lo que usan quienes llaman.
+   */
   const porId = new Map();
-  for (const id of [...new Set(ids)].sort((a, b) => a - b)) {
-    const v = await ProductVariant.findByPk(id, {
-      transaction: t, ...(trabar ? { lock: t.LOCK.NO_KEY_UPDATE } : {}),
+  const orden = [...new Set(ids)].sort((a, b) => a - b);
+  for (const tramo of stockService.tramos(orden, 5000)) {
+    const vs = await ProductVariant.findAll({
+      where: { id: tramo },
+      attributes: ['id', 'sku', 'stock', 'esPack', 'productId', 'variante1Valor', 'variante2Valor'],
+      order: [['id', 'ASC']], raw: true, transaction: t,
+      ...(trabar ? stockService.conLock(t, t.LOCK.NO_KEY_UPDATE) : {}),
     });
-    if (v) porId.set(id, v);
+    for (const v of vs) porId.set(v.id, v);
   }
   return porId;
 }
@@ -183,7 +209,7 @@ async function trabarVenta(sale, items, t) {
  * en espera (`reservarStockVenta`): la regla de qué pasa cuando falta stock
  * tiene que ser la misma en los dos, y por eso vive en un solo lugar.
  *
- * @returns {Promise<{lineas: Array, faltantes: Array, local: number}>}
+ * @returns {Promise<{lineas: Array, faltantes: Array, local: number, filas: Map, movimientoIds: number[]}>} filas: stock y reservado del local por variante, ya trabadas y con el alta aplicada
  */
 async function prepararSalida(sale, t, { employeeId = null, confirmarAltaStock = false, verbo = 'vender' } = {}) {
   const apartando = verbo === 'apartar';
@@ -225,6 +251,9 @@ async function prepararSalida(sale, t, { employeeId = null, confirmarAltaStock =
    */
   const requerido = await requerimientos(items, t, { trabar: true });
 
+  // Las filas de stock del local, de una vez: trabadas, en orden de variante, y creadas en cero las que no existan.
+  const filas = await stockService.filasDe([...requerido.keys()], local, sale.businessId, t);
+
   const lineas = [];
   for (const fila of requerido.values()) {
     /*
@@ -234,20 +263,25 @@ async function prepararSalida(sale, t, { employeeId = null, confirmarAltaStock =
      * Vender lo que está en la otra sucursal deja el stock de acá mal y a un
      * cliente esperando algo que no está.
      */
-    const disponible = await stockService.stockEn(fila.variant.id, local, t);
+    const disponible = local ? (filas.get(fila.variant.id)?.stock || 0) : null;
     lineas.push({ ...fila, disponible, falta: fila.pide - disponible });
   }
 
   const faltantes = lineas.filter((l) => l.falta > 0);
+  // Los movimientos que escribió el alta: quien llama puede necesitar corregirles el motivo (ver createSale).
+  const movimientoIds = [];
 
   if (faltantes.length) {
     const puedeConfirmar = politica !== 'bloquear';
-    // En serie: varias consultas a la vez sobre la misma conexión de la transacción las avisa pg (y pg 9 las rechaza).
+    const titulos = new Map((await Product.findAll({
+      where: { id: [...new Set(faltantes.map((l) => l.variant.productId))] },
+      attributes: ['id', 'titulo'], transaction: t, raw: true,
+    }).catch(() => [])).map((p) => [p.id, p.titulo]));
     const detalle = [];
     for (const l of faltantes) detalle.push({
       productVariantId: l.variant.id,
       sku:      l.variant.sku,
-      nombre:   await nombreDeVariante(l.variant, l.origenes[0].item, t),
+      nombre:   nombreDeVariante(l.variant, l.origenes[0].item, titulos.get(l.variant.productId)),
       pide:     l.pide,
       hay:      l.disponible,
       falta:    l.falta,
@@ -288,13 +322,15 @@ async function prepararSalida(sale, t, { employeeId = null, confirmarAltaStock =
      * viniera de afuera, cualquiera con la sesión abierta podría inventarse
      * inventario mandando un `falta` grande en el cuerpo del pedido.
      */
-    for (const l of faltantes) {
-      await stockService.mover({
+    const { filas: despues, movimientos } = await stockService.moverLote({
+      businessId: sale.businessId,
+      locationId: local,
+      tipo:       'ingreso',
+      employeeId,
+      lineas: faltantes.map((l) => ({
         variantId:  l.variant.id,
-        businessId: sale.businessId,
-        locationId: local,
         delta:      l.falta,
-        tipo:       'ingreso',
+        saleItemId: l.origenes[0].item.id,
         /*
          * El motivo dice que esto lo declaró una persona, no un remito.
          *
@@ -303,27 +339,27 @@ async function prepararSalida(sale, t, { employeeId = null, confirmarAltaStock =
          * permite, más adelante, preguntarse por qué un producto se declara
          * a mano todas las semanas.
          */
-        motivo: (apartando
+        motivo: apartando
           ? `Alta confirmada al apartar ${sale.numero}: había ${l.disponible} y se apartaron ${l.pide}`
-          : `Alta confirmada al vender ${sale.numero}: había ${l.disponible} y se vendieron ${l.pide}`).slice(0, 255),
-        employeeId,
-        saleItemId: l.origenes[0].item.id,
-        transaction: t,
-      });
-      /*
-       * Cuánto se dio de alta, guardado antes de que se pierda.
-       *
-       * Se anota en un campo aparte en vez de modificar `falta`: la primera
-       * versión ponía `falta = 0` después de dar el alta, y el aviso que la
-       * pantalla le muestra a la cajera terminaba diciendo "se dieron de alta
-       * 0 unidades". El dato que hace falta después no es el estado nuevo,
-       * es cuánto entró.
-       */
-      l.agregadas = l.falta;
-    }
+          : `Alta confirmada al vender ${sale.numero}: había ${l.disponible} y se vendieron ${l.pide}`,
+      })),
+      transaction: t,
+    });
+    for (const [id, f] of despues) filas.set(id, f);
+    movimientoIds.push(...movimientos.map((m) => m.id));
+    /*
+     * Cuánto se dio de alta, guardado antes de que se pierda.
+     *
+     * Se anota en un campo aparte en vez de modificar `falta`: la primera
+     * versión ponía `falta = 0` después de dar el alta, y el aviso que la
+     * pantalla le muestra a la cajera terminaba diciendo "se dieron de alta
+     * 0 unidades". El dato que hace falta después no es el estado nuevo,
+     * es cuánto entró.
+     */
+    for (const l of faltantes) l.agregadas = l.falta;
   }
 
-  return { lineas, faltantes, local };
+  return { lineas, faltantes, local, filas, movimientoIds };
 }
 
 /**
@@ -339,7 +375,7 @@ async function prepararSalida(sale, t, { employeeId = null, confirmarAltaStock =
 async function descontarStockVenta(sale, t, { employeeId = null, motivo = null, confirmarAltaStock = false } = {}) {
   if (sale.stockDescontado) return { descontado: false, altas: [] };
 
-  const { lineas, faltantes, local } = await prepararSalida(sale, t, { employeeId, confirmarAltaStock });
+  const { lineas, faltantes, local, movimientoIds } = await prepararSalida(sale, t, { employeeId, confirmarAltaStock });
 
   /*
    * ── Segunda vuelta: escribir ─────────────────────────────────────
@@ -356,30 +392,30 @@ async function descontarStockVenta(sale, t, { employeeId = null, motivo = null, 
    * movimiento por variante, una venta con un pack y la misma remera suelta
    * dejaría un renglón de 6 sin forma de saber que 3 eran del pack.
    */
+  const salidas = [];
   for (const l of lineas) {
     for (const o of l.origenes) {
-      await stockService.mover({
+      salidas.push({
         variantId:  l.variant.id,
-        businessId: sale.businessId,
-        locationId: local,
         delta:      -o.cantidad,
-        tipo:       'egreso',
+        saleItemId: o.item.id,
         motivo: (motivo || `Venta ${sale.numero}`)
           + (o.pack ? ` · pack ${o.pack.sku}` : ''),
-        employeeId,
-        saleItemId: o.item.id,
-        transaction: t,
-        sobreReservado: true,
       });
     }
   }
+  const { filas, movimientos } = await stockService.moverLote({
+    businessId: sale.businessId, locationId: local, tipo: 'egreso', employeeId,
+    lineas: salidas, sobreReservado: true, transaction: t,
+  });
 
   await sale.update({ stockDescontado: true }, { transaction: t });
-  const avisos = await avisosDeReserva(lineas, local, sale, t);
+  const avisos = await avisosDeReserva(lineas, local, sale, t, { filas });
 
   return {
     descontado: true,
     avisos,
+    movimientoIds: [...movimientoIds, ...movimientos.map((m) => m.id)],
     altas: faltantes.map((l) => ({
       sku: l.variant.sku,
       productVariantId: l.variant.id,
@@ -408,27 +444,45 @@ async function descontarStockVenta(sale, t, { employeeId = null, motivo = null, 
  * online sin despachar. Es lo que hace accionable el aviso: sin el número, la
  * cajera no sabe qué pedido va a quedar sin su prenda.
  */
-async function quienesApartan(variantId, locationId, businessId, t, { exceptoSaleId = null } = {}) {
+async function quienesApartanLote(variantIds, locationId, businessId, t, { exceptoSaleId = null } = {}) {
+  const ids = [...new Set(variantIds.map(Number))];
+  const quienes = new Map(ids.map((id) => [id, []]));
+  if (!ids.length) return quienes;
+
+  // Una consulta para todas las prendas (una por prenda eran 20.000 con una venta de 20.000 líneas).
   const ventas = await Sale.findAll({
     where: {
       businessId, locationId, enEspera: true, estado: 'pendiente',
-      reservaStock: { [Op.like]: `%"${Number(variantId)}":%` },
+      reservaStock: { [Op.ne]: null },
       ...(exceptoSaleId ? { id: { [Op.ne]: exceptoSaleId } } : {}),
     },
-    attributes: ['numero'], transaction: t,
+    attributes: ['numero', 'reservaStock'], transaction: t, raw: true,
   });
+  for (const v of ventas) {
+    let foto = {};
+    try { foto = JSON.parse(v.reservaStock) || {}; } catch { continue; }
+    for (const k of Object.keys(foto)) quienes.get(Number(k))?.push(`venta en espera ${v.numero}`);
+  }
+
   const items = await PedidoPlataformaItem.findAll({
-    where: { productVariantId: variantId },
+    where: { productVariantId: ids },
     include: [{
       model: PedidoPlataforma, as: 'pedido', required: true, attributes: ['plataforma', 'pedidoExterno', 'estadoEnvio'],
       where: { businessId, estado: ['aceptado', 'parcial'] },
     }],
     transaction: t,
   });
-  const pedidos = items
-    .filter((i) => i.pedido.estadoEnvio !== 'despachado' && partesDeItem(i).some((p) => p.locationId === Number(locationId)))
-    .map((i) => `pedido ${i.pedido.plataforma === 'mercadolibre' ? 'de Mercado Libre' : i.pedido.plataforma === 'tienda' ? 'de la tienda' : i.pedido.plataforma} ${i.pedido.pedidoExterno}`);
-  return [...ventas.map((v) => `venta en espera ${v.numero}`), ...new Set(pedidos)];
+  const pedidos = new Map(ids.map((id) => [id, new Set()]));
+  for (const i of items) {
+    if (i.pedido.estadoEnvio === 'despachado' || !partesDeItem(i).some((p) => p.locationId === Number(locationId))) continue;
+    pedidos.get(i.productVariantId).add(`pedido ${i.pedido.plataforma === 'mercadolibre' ? 'de Mercado Libre' : i.pedido.plataforma === 'tienda' ? 'de la tienda' : i.pedido.plataforma} ${i.pedido.pedidoExterno}`);
+  }
+  for (const [id, lista] of quienes) lista.push(...pedidos.get(id));
+  return quienes;
+}
+
+async function quienesApartan(variantId, locationId, businessId, t, opts = {}) {
+  return (await quienesApartanLote([variantId], locationId, businessId, t, opts)).get(Number(variantId));
 }
 
 /*
@@ -436,15 +490,19 @@ async function quienesApartan(variantId, locationId, businessId, t, { exceptoSal
  * unidad a otra venta o pedido. Sólo nombra las que de verdad quedaron cortas
  * (apartado > estante). Nunca frena: si algo falla acá, se loguea y sigue.
  */
-async function avisosDeReserva(lineas, local, sale, t, { apartando = false } = {}) {
+async function avisosDeReserva(lineas, local, sale, t, { apartando = false, filas } = {}) {
   const avisos = [];
   try {
-    for (const l of lineas) {
-      const fila = await VariantStock.findOne({ where: { productVariantId: l.variant.id, locationId: local }, transaction: t });
+    // Sólo las prendas que de verdad quedaron cortas; y a quién se las debe, de una vez para todas.
+    const cortas = lineas.map((l) => {
+      const fila = filas.get(l.variant.id);
       const hay = Number(fila?.stock) || 0;
       const libre = hay - (Number(fila?.reservado) || 0); // sin recortar: negativo es lo que quedó debiendo
-      if (!apartando && libre >= 0) continue;
-      const quienes = await quienesApartan(l.variant.id, local, sale.businessId, t, { exceptoSaleId: sale.id });
+      return { l, hay, libre };
+    }).filter((x) => apartando || x.libre < 0);
+    const deQuien = await quienesApartanLote(cortas.map((x) => x.l.variant.id), local, sale.businessId, t, { exceptoSaleId: sale.id });
+    for (const { l, hay, libre } of cortas) {
+      const quienes = deQuien.get(l.variant.id);
       const para = quienes.length ? quienes.join(', ') : 'otra venta o pedido';
       avisos.push(apartando
         ? `${l.variant.sku}: no quedaba libre para apartarlo (lo tiene ${para}). Al cobrar sale igual del estante.`
@@ -461,10 +519,12 @@ async function reservarStockVenta(sale, t, { employeeId = null, confirmarAltaSto
     throw new Error(`La venta ${sale.numero} ya tiene mercadería apartada: hay que soltarla antes de volver a apartar.`);
   }
 
-  const { lineas, faltantes, local } = await prepararSalida(sale, t, { employeeId, confirmarAltaStock, verbo: 'apartar' });
+  const { lineas, faltantes, local, filas, movimientoIds } = await prepararSalida(sale, t, { employeeId, confirmarAltaStock, verbo: 'apartar' });
 
   const mapa = {};
   const sinApartar = [];
+  const apartadas = [];
+  const grupos = new Map();
   // En orden de id para que dos cajas apartando lo mismo no se esperen en cruz.
   for (const l of [...lineas].sort((a, b) => a.variant.id - b.variant.id)) {
     /*
@@ -472,28 +532,34 @@ async function reservarStockVenta(sale, t, { employeeId = null, confirmarAltaSto
      * perder al cliente de atrás. Lo que no se pudo apartar se avisa y, al
      * cobrar, sale igual del estante (descontarStockVenta no se frena por
      * reservas). La foto guarda lo apartado de verdad, que es lo que se suelta.
+     *
+     * Las filas ya están trabadas desde `prepararSalida`: lo libre que se lee
+     * es lo que va a haber al escribir, así que no hay reintentos.
      */
-    let aparta = Math.min(l.pide, Math.max(0, await stockService.disponibleEn(l.variant.id, local, t)));
-    let aparto = false;
-    /*
-     * Un pedido online pudo ganarle la unidad entre la lectura y la reserva: se
-     * reintenta con lo que quede, y la espera nunca se frena. `reservar` que
-     * falla ya dejó la fila trabada, así que la relectura de la vuelta siguiente
-     * es la definitiva y en la práctica converge en la segunda.
-     */
-    for (let i = 0; aparta > 0 && i < 3 && !aparto; i++) {
-      aparto = await stockService.reservar(l.variant.id, local, sale.businessId, aparta, t);
-      if (!aparto) aparta = Math.min(l.pide, Math.max(0, await stockService.disponibleEn(l.variant.id, local, t)));
+    const f = filas.get(l.variant.id);
+    const aparta = f ? Math.min(l.pide, Math.max(0, f.stock - f.reservado)) : 0;
+    if (aparta > 0) {
+      mapa[l.variant.id] = aparta;
+      if (!grupos.has(aparta)) grupos.set(aparta, []);
+      grupos.get(aparta).push(f.id);
+      apartadas.push({ id: l.variant.id, sku: l.variant.sku });
+      f.reservado += aparta;
     }
-    if (aparto) mapa[l.variant.id] = aparta;
-    if (!aparto || aparta < l.pide) sinApartar.push(l);
+    if (aparta <= 0 || aparta < l.pide) sinApartar.push(l);
   }
+  // Un UPDATE por cada cantidad apartada (no por fila); la base vuelve a comprobar que haya libre.
+  await stockService.actualizarPorGrupos(grupos, (a) => ({
+    set: { reservado: literal(`reservado + ${a}`) },
+    condicion: `stock - reservado >= ${a}`,
+  }), t);
+  await stockService.avisarLote(sale.businessId, apartadas, t);
 
   await sale.update({ reservaStock: JSON.stringify(mapa) }, { transaction: t });
-  const avisos = await avisosDeReserva(sinApartar, local, sale, t, { apartando: true });
+  const avisos = await avisosDeReserva(sinApartar, local, sale, t, { apartando: true, filas });
 
   return {
     avisos,
+    movimientoIds,
     altas: faltantes.map((l) => ({
       sku: l.variant.sku,
       productVariantId: l.variant.id,
@@ -517,11 +583,28 @@ async function liberarReservaVenta(sale, t) {
   const ids = Object.keys(mapa).map(Number);
   const local = sale.locationId || await stockService.localPorDefecto(sale.businessId, t);
 
-  await trabarVariantes(ids, t);
+  const variantes = await trabarVariantes(ids, t);
+  // Sin crear filas: si no existe no hay nada apartado (y con una variante ya borrada crearla rompe la clave foránea).
+  const filas = await stockService.filasDe(ids, local, sale.businessId, t, { crear: false });
+  const grupos = new Map();
+  const liberadas = [];
   for (const id of ids.sort((a, b) => a - b)) {
-    const ok = await stockService.liberarReserva(id, local, sale.businessId, mapa[id], t);
-    if (!ok) log.warn('venta', 'no se pudo soltar una reserva de venta en espera', { venta: sale.numero, variante: id });
+    const n = Number(mapa[id]);
+    const f = filas.get(id);
+    if (!Number.isInteger(n) || n <= 0 || !f || f.reservado < n) {
+      log.warn('venta', 'no se pudo soltar una reserva de venta en espera', { venta: sale.numero, variante: id });
+      continue;
+    }
+    if (!grupos.has(n)) grupos.set(n, []);
+    grupos.get(n).push(f.id);
+    liberadas.push(variantes.get(id) || { id });
   }
+  await stockService.actualizarPorGrupos(grupos, (n) => ({
+    set: { reservado: literal(`reservado - ${n}`) },
+    condicion: `reservado >= ${n}`,
+  }), t);
+  // Liberar es el mismo cambio al revés: vuelve a haber para vender.
+  await stockService.avisarLote(sale.businessId, liberadas, t);
 
   await sale.update({ reservaStock: null }, { transaction: t });
   return true;
@@ -557,22 +640,22 @@ async function devolverStockVenta(sale, t, { employeeId = null, motivo = null } 
   // Trabadas en orden de id: sin esto, anular mientras otra caja vende las mismas prendas se cruza (40P01).
   const requerido = await requerimientos(items, t, { trabar: true });
 
+  const entradas = [];
   for (const fila of requerido.values()) {
     for (const o of fila.origenes) {
-      await stockService.mover({
+      entradas.push({
         variantId: fila.variant.id,
-        businessId: sale.businessId,
-        locationId: local,
         delta: o.cantidad,
-        tipo: 'ingreso',
+        saleItemId: o.item.id,
         motivo: (motivo || `Anulación venta ${sale.numero}`)
           + (o.pack ? ` · pack ${o.pack.sku}` : ''),
-        employeeId,
-        saleItemId: o.item.id,
-        transaction: t,
       });
     }
   }
+  await stockService.moverLote({
+    businessId: sale.businessId, locationId: local, tipo: 'ingreso', employeeId,
+    lineas: entradas, transaction: t,
+  });
 
   await sale.update({ stockDescontado: false }, { transaction: t });
   return true;
@@ -606,15 +689,10 @@ function mensajeFaltantes(detalle, nombreLocal, puedeConfirmar) {
  * El nombre de la prenda, para el mensaje.
  *
  * Se arma con el título del producto y los valores de variante. Si el producto
- * no se puede leer se cae al título que quedó grabado en la línea de venta:
+ * no se pudo leer se cae al título que quedó grabado en la línea de venta:
  * peor nombre, pero nunca "undefined" en un cartel que mira una persona.
  */
-async function nombreDeVariante(variant, item, t) {
-  let titulo = null;
-  try {
-    const p = await Product.findByPk(variant.productId, { attributes: ['titulo'], transaction: t });
-    titulo = p?.titulo || null;
-  } catch { /* se usa el de la línea */ }
+function nombreDeVariante(variant, item, titulo) {
   const partes = [titulo || item.titulo, variant.variante1Valor, variant.variante2Valor].filter(Boolean);
   return partes.join(' · ') || item.titulo || variant.sku;
 }
