@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Plus, ShoppingCart, CheckCircle2, NotebookPen, Split, Filter, X, Pencil, Clock } from "lucide-react";
-import { fetchSales, cobrarSale } from "../services/salesService";
+import { fetchSales, cobrarSale, nuevaClave } from "../services/salesService";
 import { mensajeDeError } from "../utils/errores";
 import { fetchPaymentMethods } from "../services/paymentMethodService";
 import PaymentSplit, { lineasParaApi, calcularTotales } from "../components/sales/PaymentSplit";
@@ -42,6 +42,8 @@ export default function SalesPage() {
   // "" todos · un id de medio · "combinado" · "fiado"
   const [medioPago, setMedioPago] = useState("");
   const [payingSale, setPayingSale] = useState(null);
+  // Una clave por apertura del cobro: un reintento con la misma no cobra dos veces.
+  const claveCobro = useRef(null);
   const [metodos, setMetodos] = useState([]);
   const [pagos, setPagos] = useState([]);
   const [payError, setPayError] = useState("");
@@ -102,6 +104,7 @@ export default function SalesPage() {
 
   function abrirCobro(venta) {
     setPayError("");
+    claveCobro.current = nuevaClave();
     setPayingSale(venta);
     const pendiente = Number(venta.saldoPendiente) || Number(venta.total) || 0;
     // Los medios ya están cargados desde el montaje, así que el modal abre sin
@@ -127,7 +130,7 @@ export default function SalesPage() {
     setBusy(true); setPayError("");
     let cobrado = false;
     try {
-      const cobrada = await cobrarSale(payingSale.numero, lineasParaApi(pagos, metodos, aCobrar));
+      const cobrada = await cobrarSale(payingSale.numero, lineasParaApi(pagos, metodos, aCobrar), { claveOperacion: claveCobro.current });
       // La prenda era la apartada de otra venta o pedido: se cobró igual, pero hay que avisar.
       if (cobrada?.avisosStock?.length) window.alert(cobrada.avisosStock.join("\n\n"));
       cobrado = true;

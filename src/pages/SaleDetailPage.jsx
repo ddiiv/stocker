@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { ArrowLeft, ReceiptText, CheckCircle2, RefreshCw, Printer, NotebookPen, Ban, UserPlus, Pencil, Clock } from "lucide-react";
-import { getSale, cobrarSale, printSaleTicket, anularSale } from "../services/salesService";
+import { getSale, cobrarSale, printSaleTicket, anularSale, nuevaClave } from "../services/salesService";
 import { mensajeDeError } from "../utils/errores";
 import { generateInvoiceFromSale } from "../services/invoiceService";
 import { fetchBusinessCuits } from "../services/businessCuitService";
@@ -40,6 +40,8 @@ export default function SaleDetailPage() {
   const [invoiceError, setInvoiceError] = useState("");
   const [businessCuits, setBusinessCuits] = useState([]);
   const [payModal, setPayModal] = useState(false);
+  // Una clave por apertura del cobro: un reintento con la misma no cobra dos veces.
+  const claveCobro = useRef(null);
   const [payError, setPayError] = useState("");
   const [loadError, setLoadError] = useState("");
   // La conversión puede fallar por stock, por número tomado o porque falta
@@ -115,6 +117,7 @@ export default function SaleDetailPage() {
 
   async function abrirCobro() {
     setPayError("");
+    claveCobro.current = nuevaClave();
     try {
       const m = await fetchPaymentMethods({ soloActivos: true });
       setMetodos(m);
@@ -139,7 +142,7 @@ export default function SaleDetailPage() {
     setBusy(true); setPayError("");
     let cobrado = false;
     try {
-      const cobrada = await cobrarSale(numero, lineasParaApi(pagos, metodos, aCobrar), { confirmarAltaStock });
+      const cobrada = await cobrarSale(numero, lineasParaApi(pagos, metodos, aCobrar), { confirmarAltaStock, claveOperacion: claveCobro.current });
       // La prenda era la apartada de otra venta o pedido: se cobró igual, pero hay que avisar.
       if (cobrada?.avisosStock?.length) window.alert(cobrada.avisosStock.join("\n\n"));
       cobrado = true;

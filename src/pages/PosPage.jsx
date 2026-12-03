@@ -5,7 +5,7 @@ import {
   Receipt, Loader2, UserCircle2, UserPlus, NotebookPen, Clock, X,
 } from "lucide-react";
 import { scanProduct, scanLote } from "../services/productService";
-import { createSale, editarSale, getSale, fetchSales, printSaleTicket } from "../services/salesService";
+import { createSale, editarSale, getSale, fetchSales, printSaleTicket, nuevaClave } from "../services/salesService";
 import { fetchEmployees, fetchLocalesDeVenta } from "../services/employeeService";
 import { fetchClients } from "../services/clientService";
 import { fetchPaymentMethods } from "../services/paymentMethodService";
@@ -122,6 +122,13 @@ export default function PosPage() {
   const accionStock = useRef(null);
   // Descarta la respuesta de una carga de edición que ya no es la vigente.
   const entradaId = useRef(0);
+  /*
+   * La clave de idempotencia del carrito: la misma en cada intento de registrar ESTA venta
+   * (reintento tras un corte, confirmación del alta de stock, refresco de la pantalla), para
+   * que el servidor no la guarde dos veces. Se borra al limpiar el mostrador.
+   */
+  const claveCarrito = useRef(null);
+  const tuvoLineas = useRef(false);
 
   /*
    * Escanear con la cámara del teléfono.
@@ -237,7 +244,7 @@ export default function PosPage() {
    */
   const carritoActual = useCallback(() => ({
     items, clienteSel, condicionPago, seLoLleva,
-    locationId, employeeId,
+    locationId, employeeId, clave: claveCarrito.current,
   }), [items, clienteSel, condicionPago, seLoLleva, locationId, employeeId]);
 
   // Guardado inicial: sólo después de restaurar, para no pisar lo guardado con
@@ -256,6 +263,7 @@ export default function PosPage() {
     if (!guardado) return;
 
     const c = guardado.carrito;
+    claveCarrito.current = c.clave || null;
     setItems(c.items || []);
     /*
      * Se restaura el cliente entero. Antes se guardaba sólo el id y el nombre
@@ -298,8 +306,13 @@ export default function PosPage() {
   // apartada: ni se pisa ni se borra (lo mantiene el latido de más abajo).
   useEffect(() => {
     if (!restaurado.current || editando) return;
-    if (items.length) guardarCarrito(user, carritoActual());
-    else borrarCarrito();
+    if (items.length) { tuvoLineas.current = true; guardarCarrito(user, carritoActual()); }
+    else {
+      // Un carrito que se vació ya no es el mismo: su clave no vale para la próxima venta.
+      if (tuvoLineas.current) claveCarrito.current = null;
+      tuvoLineas.current = false;
+      borrarCarrito();
+    }
   }, [user, carritoActual, items.length, editando]);
 
   /*
@@ -411,6 +424,8 @@ export default function PosPage() {
         vecesEditada: Number(sale.vecesEditada) || 0,
         empleado: sale.empleado || null,
         local: sale.local || null,
+        // Una clave por entrada a la edición: si el pedido se reintenta no se aplica dos veces; si hay que recargar la venta, entra de nuevo y cambia.
+        clave: nuevaClave(),
       });
     } catch (e) {
       if (mi !== entradaId.current) return;
@@ -425,6 +440,7 @@ export default function PosPage() {
     carritoAparte.current = null;
     hayAparte.current = false;
     setEdicion(null); setErrorEdicion(""); setCambio(false); setError(""); setNotas("");
+    claveCarrito.current = c.clave || null;
     setItems(c.items || []);
     setClienteSel(c.clienteSel || null);
     setBuscarCliente("");
@@ -448,6 +464,7 @@ export default function PosPage() {
   const salirDeEdicion = () => setSearchParams({}, { replace: true });
 
   function vaciarCarrito() {
+    claveCarrito.current = null;
     setItems([]);
     setFaltantesServidor(null);
     setAvisoCarrito(null);
@@ -607,6 +624,36 @@ export default function PosPage() {
 
   function quitar(id) { setItems((prev) => prev.filter((i) => i.id !== id)); }
 
+  // La clave del carrito: se crea al primer intento y se guarda ANTES de mandar el pedido, para que un refresco a mitad de camino la conserve.
+  function claveDelCarrito() {
+    if (!claveCarrito.current) {
+      claveCarrito.current = nuevaClave();
+      guardarCarrito(user, carritoActual());
+    }
+    return claveCarrito.current;
+  }
+
+  /*
+   * Lo que el servidor devolvió manda sobre el botón que se apretó: un reintento que
+   * encuentra la venta ya registrada (`repetida`) puede traerla en otro estado.
+   */
+  function mostrarAlta(venta) {
+    if (venta.enEspera) {
+      limpiarVenta();
+      setAviso({
+        numero: venta.numero,
+        texto: `Venta ${venta.numero} en espera.${venta.repetida ? " Ya se había registrado." : ""}${venta.altaStock ? ` ${venta.altaStock.mensaje}` : ""}${venta.avisosStock?.length ? ` ${venta.avisosStock.join(" ")}` : ""}`,
+      });
+      cargarEnEspera();
+      return;
+    }
+    setUltimaVenta(venta);
+    // Lo que hubo que dar de alta. Se muestra en la pantalla de venta
+    // cerrada: es el único momento en que la persona lo va a leer.
+    setAltaStock(venta.altaStock || null);
+    limpiarVenta();
+  }
+
   /*
    * Registrar la venta.
    *
@@ -622,6 +669,7 @@ export default function PosPage() {
     try {
       const venta = await createSale({
         tipo: "venta",
+        claveOperacion: claveDelCarrito(),
         confirmarAltaStock,
         fecha: new Date().toISOString().slice(0, 10),
         // Sin cliente elegido la venta es a consumidor final. Fiando el
@@ -636,11 +684,7 @@ export default function PosPage() {
         items: items.map((i) => ({ productVariantId: i.id, cantidad: i.cantidad })),
         ...descuentoParaApi(descuentoModo, descuentoValor, subtotal),
       });
-      setUltimaVenta(venta);
-      // Lo que hubo que dar de alta. Se muestra en la pantalla de venta
-      // cerrada: es el único momento en que la persona lo va a leer.
-      setAltaStock(venta.altaStock || null);
-      limpiarVenta();
+      mostrarAlta(venta);
     } catch (e) {
       manejarError(e, esFiado ? "fiar" : "cobrar", "No se pudo registrar la venta");
     } finally {
@@ -650,6 +694,7 @@ export default function PosPage() {
 
   // El mostrador queda listo para la venta que sigue.
   function limpiarVenta() {
+    claveCarrito.current = null;
     setFaltantesServidor(null);
     setItems([]);
     setClienteSel(null);
@@ -707,6 +752,7 @@ export default function PosPage() {
       const venta = await createSale({
         tipo: "venta",
         enEspera: true,
+        claveOperacion: claveDelCarrito(),
         confirmarAltaStock,
         fecha: new Date().toISOString().slice(0, 10),
         clientId: clientId ? Number(clientId) : null,
@@ -716,12 +762,7 @@ export default function PosPage() {
         items: items.map((i) => ({ productVariantId: i.id, cantidad: i.cantidad })),
         ...descuentoParaApi(descuentoModo, descuentoValor, subtotal),
       });
-      limpiarVenta();
-      setAviso({
-        numero: venta.numero,
-        texto: `Venta ${venta.numero} en espera.${venta.altaStock ? ` ${venta.altaStock.mensaje}` : ""}${venta.avisosStock?.length ? ` ${venta.avisosStock.join(" ")}` : ""}`,
-      });
-      cargarEnEspera();
+      mostrarAlta(venta);
     } catch (e) {
       manejarError(e, "apartar", "No se pudo dejar la venta en espera");
     } finally {
@@ -744,6 +785,7 @@ export default function PosPage() {
     try {
       const venta = await editarSale(edicion.numero, {
         version: edicion.version,
+        claveOperacion: edicion.clave,
         items: items.map((i) => ({ productVariantId: i.id, cantidad: i.cantidad })),
         clientId: clientId ? Number(clientId) : null,
         ...descuentoParaApi(descuentoModo, descuentoValor, subtotal),
@@ -753,14 +795,14 @@ export default function PosPage() {
         confirmarAltaStock,
       });
       setFaltantesServidor(null);
-      if (modo === "cobrar" && !edicion.eraCobrada) {
+      if (venta.estado === "pagado" && !edicion.eraCobrada) {
         // Se cobró una venta que estaba pendiente: es una venta cerrada más.
         setUltimaVenta(venta);
         setAltaStock(venta.altaStock || null);
       } else {
         setAviso({
           numero: venta.numero,
-          texto: `Venta ${venta.numero} guardada.${venta.altaStock ? ` ${venta.altaStock.mensaje}` : ""}${venta.avisosStock?.length ? ` ${venta.avisosStock.join(" ")}` : ""}`,
+          texto: `Venta ${venta.numero} guardada.${venta.repetida ? " Ya se había guardado." : ""}${venta.altaStock ? ` ${venta.altaStock.mensaje}` : ""}${venta.avisosStock?.length ? ` ${venta.avisosStock.join(" ")}` : ""}`,
         });
       }
       salirDeEdicion();
@@ -809,6 +851,11 @@ export default function PosPage() {
             </p>
           ) : (
             <p className="mt-1 text-sm text-ink-600">{ultimaVenta.medioPago}</p>
+          )}
+          {ultimaVenta.repetida && (
+            <p className="mt-3 rounded-md border border-brass-300 bg-brass-50 px-3 py-2 text-left text-xs text-brass-800" role="status">
+              Esta venta ya se había registrado: lo que cambiaste después no entró.
+            </p>
           )}
           {Number(ultimaVenta.recargoPagos) !== 0 && (
             <p className="mt-1 text-xs text-ink-500">

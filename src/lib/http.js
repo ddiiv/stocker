@@ -60,7 +60,9 @@ http.interceptors.response.use(
     // cuenta": la pantalla muestra ese texto, no el aviso de permisos.
     const idAjeno = /\/mercadolibre\/admin\//.test(err.config?.url || "")
       && /no son de tu cuenta/.test(err.response?.data?.message || "");
-    if (status === 403 && onForbidden && !idAjeno && err.response?.data?.codigo !== "EMPLEADO_SUSPENDIDO_PLAN") {
+    // Cobrar o anular una venta de otro local también es 403, pero con su propio motivo en pantalla: no es un permiso que falte.
+    const ventaAjena = err.response?.data?.codigo === "VENTA_NO_EDITABLE";
+    if (status === 403 && onForbidden && !idAjeno && !ventaAjena && err.response?.data?.codigo !== "EMPLEADO_SUSPENDIDO_PLAN") {
       const msg = err.response?.data?.message || "";
       // Parseamos "Sin permiso de <level> en <modulo>." para mostrar el modal correcto
       const match = msg.match(/Sin permiso de (\w+) en (\w+)/);
