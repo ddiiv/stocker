@@ -18,7 +18,8 @@ import { analizarError } from "../utils/errores";
 import { useAuth } from "../context/AuthContext";
 import { esAdministradorTotal } from "../utils/permissions";
 
-const today = () => new Date().toISOString().slice(0, 10);
+// El día en Argentina: en UTC, después de las 21 h daría el de mañana.
+const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Argentina/Buenos_Aires" }).format(new Date());
 
 export default function NewSalePage() {
   const navigate = useNavigate();

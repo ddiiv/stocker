@@ -44,6 +44,7 @@ export function formatDateTime(value) {
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
+    timeZone: "America/Argentina/Buenos_Aires", // la misma hora que el ticket, se mire desde donde se mire
   }).format(d);
 }
 

@@ -671,7 +671,6 @@ export default function PosPage() {
         tipo: "venta",
         claveOperacion: claveDelCarrito(),
         confirmarAltaStock,
-        fecha: new Date().toISOString().slice(0, 10),
         // Sin cliente elegido la venta es a consumidor final. Fiando el
         // backend la rechaza, porque la deuda necesita dueño.
         clientId: clientId ? Number(clientId) : null,
@@ -754,7 +753,6 @@ export default function PosPage() {
         enEspera: true,
         claveOperacion: claveDelCarrito(),
         confirmarAltaStock,
-        fecha: new Date().toISOString().slice(0, 10),
         clientId: clientId ? Number(clientId) : null,
         locationId: locationId || null,
         employeeId: employeeId || null,
