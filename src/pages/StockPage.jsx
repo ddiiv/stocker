@@ -18,6 +18,7 @@ import { fetchListasProducto } from "../services/variantTypeService";
 import SelectDeTela from "../components/products/SelectDeTela";
 import { fetchTelas } from "../services/telaService";
 import { suggestSku } from "../services/skuService";
+import { resumenFotos, fotosDeGrupo } from "../services/fotoService";
 
 const POR_PAGINA = 50;
 
@@ -27,6 +28,9 @@ export default function StockPage() {
   const [aviso, setAviso] = useState("");
   const [search, setSearch] = useState("");
   const [groups, setGroups] = useState([]);
+  // Fotos cargadas en Stocker por productId padre: { cantidad, miniatura }. Se pide una vez por página.
+  const [fotosPorProducto, setFotosPorProducto] = useState({});
+  const pedidoFotos = useRef(0);
   // La página que se ve y cuántos grupos hay en total con este filtro.
   const [page, setPage] = useState(1);
   const [paginacion, setPaginacion] = useState({ total: 0, totalPages: 0 });
@@ -80,6 +84,12 @@ export default function StockPage() {
       // Si se borró lo último de la última página, se muestra la anterior y no un "no hay productos".
       if (!r.groups.length && p > 1) return await load(term, cual, f, p - 1);
       setGroups(r.groups);
+      // Aparte y sin bloquear: si falla, la lista se ve igual sin miniaturas.
+      const pedido = ++pedidoFotos.current;
+      const ids = [...new Set(r.groups.flatMap((g) => [g.productId, ...g.variants.map((v) => v.productId)]).filter(Boolean))];
+      resumenFotos(ids)
+        .then((x) => { if (pedido === pedidoFotos.current) setFotosPorProducto(x); })
+        .catch(() => { if (pedido === pedidoFotos.current) setFotosPorProducto({}); });
       setPage(p);
       setPaginacion({ total: r.total, totalPages: r.totalPages });
     } catch (e) {
@@ -348,6 +358,18 @@ export default function StockPage() {
                         {abiertos.has(g.skuAgrupador) ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
                       </button>
                     )}
+                    {(() => {
+                      const { total, miniatura } = fotosDeGrupo(g, fotosPorProducto);
+                      if (!total) return null;
+                      return (
+                        <span className="relative mt-0.5 shrink-0" title={`${total} foto${total === 1 ? "" : "s"} cargada${total === 1 ? "" : "s"} en Stocker`}>
+                          {miniatura
+                            ? <img src={miniatura} alt="" loading="lazy" className="h-10 w-10 rounded object-cover" />
+                            : <span className="block h-10 w-10 rounded bg-paper-200" />}
+                          <span className="absolute -right-1 -top-1 rounded-full bg-ink-950 px-1 text-[10px] font-medium leading-4 text-paper-50">{total}</span>
+                        </span>
+                      );
+                    })()}
                     <div>
                     <p className="font-medium text-ink-900">{g.title}</p>
                     <div className="mt-1 flex flex-wrap items-center gap-1.5">

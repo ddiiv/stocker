@@ -10,6 +10,7 @@ import {
   sincronizarFotosMl, getMlFotosEstado, asignarGuiasMl, getMlGuiasEstado,
 } from "../services/mercadolibreService";
 import { fetchProductGroups } from "../services/productService";
+import { resumenFotos, fotosDeGrupo } from "../services/fotoService";
 import { PageHeader, Card } from "../components/ui/Layout";
 import Modal from "../components/ui/Modal";
 
@@ -44,6 +45,10 @@ export default function MercadoLibrePublicarPage() {
 
   // 2. Parámetros
   const [params, setParams] = useState(null);
+  // De dónde salen las fotos según lo GUARDADO (null hasta que se leen los parámetros): el select edita `params`, pero las tarjetas de abajo siguen lo guardado.
+  const [fuenteGuardada, setFuenteGuardada] = useState(null);
+  const stocker = fuenteGuardada === "stocker";
+  const [fotosPorProducto, setFotosPorProducto] = useState({});
   const [guardandoParams, setGuardandoParams] = useState(false);
 
   // 3. Vista previa. `ajustes` son los cambios a mano de cada producto.
@@ -62,7 +67,9 @@ export default function MercadoLibrePublicarPage() {
   const timer = useRef(null);
 
   useEffect(() => {
-    getMlPublicarParametros().then(setParams).catch((e) => setError(msg(e, "No se pudieron leer los parámetros.")));
+    getMlPublicarParametros()
+      .then((p) => { setParams(p); setFuenteGuardada(p.fuenteFotos || "tienda"); })
+      .catch((e) => { setFuenteGuardada("tienda"); setError(msg(e, "No se pudieron leer los parámetros.")); });
     getMlPublicarEstado().then((t) => { if (t.estado !== "ninguno") setTrabajo(t); }).catch(() => {});
     return () => clearTimeout(timer.current);
   }, []);
@@ -80,7 +87,15 @@ export default function MercadoLibrePublicarPage() {
   async function buscar(e) {
     e?.preventDefault();
     setBuscando(true); setError("");
-    try { setResultados(await fetchProductGroups({ search: busqueda })); }
+    try {
+      const r = await fetchProductGroups({ search: busqueda });
+      setResultados(r);
+      // Con fotos en Stocker, cuántas tiene cada resultado. Si falla, la lista se ve igual.
+      if (stocker) {
+        const ids = [...new Set(r.flatMap((g) => [g.productId, ...g.variants.map((v) => v.productId)]).filter(Boolean))];
+        resumenFotos(ids).then(setFotosPorProducto).catch(() => setFotosPorProducto({}));
+      }
+    }
     catch (err) { setError(msg(err, "No se pudo buscar.")); }
     setBuscando(false);
   }
@@ -108,8 +123,11 @@ export default function MercadoLibrePublicarPage() {
     try {
       const body = {};
       CAMPOS.forEach(([k]) => { body[k] = Number(params[k]); });
-      body.tiendaUrl = params.tiendaUrl;
-      setParams(await setMlPublicarParametros(body));
+      body.fuenteFotos = params.fuenteFotos || "tienda";
+      if (body.fuenteFotos === "tienda") body.tiendaUrl = params.tiendaUrl;
+      const guardados = await setMlPublicarParametros(body);
+      setParams(guardados);
+      setFuenteGuardada(guardados.fuenteFotos || body.fuenteFotos);
       setAviso("Parámetros guardados. Actualizá la vista previa para ver los precios nuevos.");
       setDesactualizada(true);
     } catch (e) { setError(msg(e, "No se pudieron guardar los parámetros.")); }
@@ -210,16 +228,24 @@ export default function MercadoLibrePublicarPage() {
 
       {trabajo && <Avance trabajo={trabajo} previa={previa} onCerrar={() => setTrabajo(null)} />}
 
-      <PasadaMl
-        titulo="Fotos de la tienda en Mercado Libre"
-        texto="Pone en cada publicación las fotos que hoy tiene la tienda para su color, con la tarjeta de colores y la guía de talles al final. Las que ya están al día no se tocan."
-        arrancar={sincronizarFotosMl} estado={getMlFotosEstado} confirmar="Se reemplazan las fotos de esas publicaciones de Mercado Libre por las de la tienda."
-      />
-      <PasadaMl
-        titulo="Guía de talles en Mercado Libre"
-        texto="Crea en Mercado Libre la guía de talles de cada producto con las medidas de su guía de isu, y se la asigna a cada publicación con la fila de su talle. Los talles que la guía de isu todavía no tiene quedan como están: cuando se midan, la guía de ML se amplía y se asignan en la próxima pasada."
-        arrancar={asignarGuiasMl} estado={getMlGuiasEstado} confirmar="Se crean las guías que falten en Mercado Libre (no se pueden borrar) y se les asigna a esas publicaciones."
-      />
+      {fuenteGuardada !== null && (
+        <PasadaMl
+          key={stocker ? "fotos-stocker" : "fotos-tienda"}
+          titulo={stocker ? "Fotos de Stocker en Mercado Libre" : "Fotos de la tienda en Mercado Libre"}
+          texto={stocker
+            ? "Pone en cada publicación las fotos que cargaste en Stocker para su color, y después las generales. Las que ya están al día no se tocan."
+            : "Pone en cada publicación las fotos que hoy tiene la tienda para su color, con la tarjeta de colores y la guía de talles al final. Las que ya están al día no se tocan."}
+          arrancar={sincronizarFotosMl} estado={getMlFotosEstado}
+          confirmar={stocker ? "Se reemplazan las fotos de esas publicaciones de Mercado Libre por las de Stocker." : "Se reemplazan las fotos de esas publicaciones de Mercado Libre por las de la tienda."}
+        />
+      )}
+      {fuenteGuardada === "tienda" && (
+        <PasadaMl
+          titulo="Guía de talles en Mercado Libre"
+          texto="Crea en Mercado Libre la guía de talles de cada producto con las medidas de su guía de isu, y se la asigna a cada publicación con la fila de su talle. Los talles que la guía de isu todavía no tiene quedan como están: cuando se midan, la guía de ML se amplía y se asignan en la próxima pasada."
+          arrancar={asignarGuiasMl} estado={getMlGuiasEstado} confirmar="Se crean las guías que falten en Mercado Libre (no se pueden borrar) y se les asigna a esas publicaciones."
+        />
+      )}
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
@@ -236,6 +262,10 @@ export default function MercadoLibrePublicarPage() {
                     <input type="checkbox" checked={elegidos.some((x) => x.skuAgrupador === g.skuAgrupador)} onChange={() => alternar(g)} />
                     <span className="min-w-0 truncate text-ink-900">{g.title}</span>
                     {g.tela && <span className="shrink-0 rounded bg-paper-200 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-ink-700">Tela {g.tela}</span>}
+                    {stocker && (() => {
+                      const n = fotosDeGrupo(g, fotosPorProducto).total;
+                      return <span className={`shrink-0 text-[10px] font-medium ${n ? "text-teal-700" : "text-brick-600"}`}>{n ? `${n} foto${n === 1 ? "" : "s"}` : "sin fotos"}</span>;
+                    })()}
                     <span className="ml-auto font-mono text-[11px] text-ink-500">{g.skuAgrupador}</span>
                   </label>
                 </li>
@@ -289,9 +319,18 @@ export default function MercadoLibrePublicarPage() {
                 </label>
               ))}
               <label className="text-xs text-ink-600 sm:col-span-2">
-                Tienda de donde salen las fotos
-                <input className="input mt-1" value={params.tiendaUrl} onChange={(e) => setParams({ ...params, tiendaUrl: e.target.value })} />
+                De dónde salen las fotos
+                <select className="input mt-1" value={params.fuenteFotos || "tienda"} onChange={(e) => setParams({ ...params, fuenteFotos: e.target.value })}>
+                  <option value="tienda">De la tienda isu</option>
+                  <option value="stocker">Las que cargo en Stocker</option>
+                </select>
               </label>
+              {(params.fuenteFotos || "tienda") === "tienda" && (
+                <label className="text-xs text-ink-600 sm:col-span-2">
+                  Tienda de donde salen las fotos
+                  <input className="input mt-1" value={params.tiendaUrl} onChange={(e) => setParams({ ...params, tiendaUrl: e.target.value })} />
+                </label>
+              )}
             </div>
             <button className="btn-primary mt-4" onClick={guardarParams} disabled={guardandoParams}>Guardar parámetros</button>
           </div>
@@ -311,7 +350,7 @@ export default function MercadoLibrePublicarPage() {
           <Modelo m={previa.modelo} tienda={previa.tienda} />
           <div className="space-y-3">
             {previa.productos.map((p) => (
-              <Producto key={p.skuAgrupador} p={p} aj={ajustes[p.skuAgrupador] || {}} ajustar={(c, v) => ajustar(p.skuAgrupador, c, v)} validacion={validacion} />
+              <Producto key={p.skuAgrupador} p={p} fuente={previa.fuenteFotos} aj={ajustes[p.skuAgrupador] || {}} ajustar={(c, v) => ajustar(p.skuAgrupador, c, v)} validacion={validacion} />
             ))}
           </div>
 
@@ -358,7 +397,7 @@ function Modelo({ m, tienda }) {
         <strong>Modelo:</strong> {m.titulo} ({m.itemId}) · categoría {m.categoriaId} · tipo {m.tipo}
         {m.tresCuotas ? " · con 3 cuotas" : ""}{m.genero ? ` · género ${m.genero}` : ""}{m.dominio ? ` · dominio ${m.dominio}` : ""}
       </p>
-      <p className="mt-1">Tienda: {tienda.productos} productos leídos{tienda.fallidos > 0 && <span className="text-brick-600"> · {tienda.fallidos} no se pudieron leer</span>}</p>
+      {tienda && <p className="mt-1">Tienda: {tienda.productos} productos leídos{tienda.fallidos > 0 && <span className="text-brick-600"> · {tienda.fallidos} no se pudieron leer</span>}</p>}
     </div>
   );
 }
@@ -385,7 +424,7 @@ function Problemas({ lista }) {
   ));
 }
 
-function Producto({ p, aj, ajustar, validacion }) {
+function Producto({ p, fuente, aj, ajustar, validacion }) {
   const [abierto, setAbierto] = useState(true);
   const extra = aj.extra ?? p.extraPct;
   // Las variantes se agrupan por color: cada color lleva sus fotos.
@@ -438,7 +477,12 @@ function Producto({ p, aj, ajustar, validacion }) {
               <p className="text-sm font-medium text-ink-900">{color}</p>
               <div className="mt-2 flex flex-wrap gap-1.5">
                 {vs[0].fotos.length === 0
-                  ? <span className="text-xs text-brick-600">Sin fotos de este color: no se puede publicar.</span>
+                  ? (
+                    <span className="text-xs text-brick-600">
+                      Sin fotos de este color: no se puede publicar.
+                      {fuente === "stocker" && <> <Link className="underline" to={`/stock/${encodeURIComponent(p.skuAgrupador)}`}>Cargalas en Stocker</Link>.</>}
+                    </span>
+                  )
                   : vs[0].fotos.slice(0, 8).map((f) => <img key={f} src={f} alt="" loading="lazy" className="h-14 w-14 rounded object-cover" />)}
               </div>
               <ul className="mt-3 divide-y divide-line">

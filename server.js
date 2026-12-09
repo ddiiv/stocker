@@ -134,6 +134,25 @@ function destinoApi() {
 
 const API_TARGET = destinoApi();
 
+/*
+ * Origen de las fotos de producto cuando están en un CDN (el dominio público
+ * del bucket R2). La CSP sólo deja cargar imágenes de 'self', así que sin esto
+ * las miniaturas del administrador de fotos quedarían bloqueadas. Se lee al
+ * arrancar: cambiar la variable exige redeployar. Si no es una URL válida no se
+ * abre nada, y se avisa.
+ */
+function origenCdnImagenes() {
+  const v = (process.env.CDN_IMAGENES || '').trim();
+  if (!v) return null;
+  try {
+    const u = new URL(v);
+    if (u.protocol === 'https:') return u.origin;
+  } catch { /* cae al aviso de abajo */ }
+  console.warn('  CDN_IMAGENES no es una URL https válida: no se agrega a la política de imágenes.');
+  return null;
+}
+const CDN_IMAGENES = origenCdnImagenes();
+
 app.disable('x-powered-by');
 // Railway termina TLS en su edge y reenvía al contenedor por http, contándolo
 // en X-Forwarded-Proto. Sin esto req.secure siempre daría false.
@@ -213,7 +232,7 @@ app.use((req, res, next) => {
     "style-src 'self'",
     "font-src 'self'",
     // `blob:` para las fotos que se sacan con la cámara antes de subirlas.
-    "img-src 'self' data: blob:",
+    ['img-src', "'self'", 'data:', 'blob:', CDN_IMAGENES].filter(Boolean).join(' '),
     // El <video> del escáner y los PDF que se abren desde memoria.
     "media-src 'self' blob:",
     "connect-src 'self'",
@@ -251,13 +270,15 @@ next();
 // Se monta en la raíz con pathFilter en vez de app.use('/api', ...): Express
 // recorta el prefijo al montar sobre una ruta y el backend terminaría
 // recibiendo /auth/login en lugar de /api/auth/login.
-app.use(createProxyMiddleware({
-  pathFilter: '/api',
+// Subir una foto (hasta 10 MB) puede esperar su turno en la cola del backend: sólo ahí, 2 minutos.
+const esSubidaDeFoto = (ruta, req) => req.method === 'POST' && /^\/api\/products\/\d+\/fotos\/?(?:\?|$)/.test(ruta);
+const crearProxy = (pathFilter, tiempo) => createProxyMiddleware({
+  pathFilter,
   target: API_TARGET,
   changeOrigin: true,
   xfwd: true,              // preserva la IP real del cliente para el backend
-  proxyTimeout: 30_000,
-  timeout: 30_000,
+  proxyTimeout: tiempo,
+  timeout: tiempo,
   on: {
     error(err, req, res) {
       // El código del error es lo que dice qué pasó; err.message a veces
@@ -279,7 +300,9 @@ app.use(createProxyMiddleware({
       }
     },
   },
-}));
+});
+app.use(crearProxy(esSubidaDeFoto, 120_000));
+app.use(crearProxy((ruta, req) => ruta.startsWith('/api') && !esSubidaDeFoto(ruta, req), 30_000));
 
 // Los assets con hash en el nombre son inmutables; index.html nunca se cachea
 // para que un deploy nuevo no quede servido desde la caché del navegador.

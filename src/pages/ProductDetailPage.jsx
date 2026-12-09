@@ -19,6 +19,7 @@ import CeldaPrecio from "../components/products/CeldaPrecio";
 import CeldaMargenMl from "../components/products/CeldaMargenMl";
 import { formatCurrency } from "../utils/formatters";
 import EanDeVariante from "../components/products/EanDeVariante";
+import FotosProducto from "../components/products/FotosProducto";
 import { Shirt, Boxes, History, PencilLine, Check, X, Wand2, Loader2, Tag, ListPlus, Store, MapPin, LayoutGrid } from "lucide-react";
 
 export default function ProductDetailPage() {
@@ -148,6 +149,10 @@ export default function ProductDetailPage() {
   // variantId → [{ locationId, local, stock }]
   const stockDe = new Map((porLocal?.variantes || []).map((v) => [v.variantId, v.porLocal]));
 
+  const fotoProductIds = group
+    ? [...new Set([group.productId, ...group.variants.map((v) => v.productId)].filter(Boolean))]
+    : [];
+
   if (loading) return <div className="card h-64 animate-pulse bg-paper-200/60" />;
   if (loadError) {
     return (
@@ -250,6 +255,16 @@ export default function ProductDetailPage() {
         <Card><p className="text-xs uppercase tracking-wide text-ink-600">Precio minorista</p><p className="mt-2 font-display text-lg font-semibold">{formatCurrency(group.precioDesde)}</p></Card>
         <Card><p className="text-xs uppercase tracking-wide text-ink-600">Precio mayorista</p><p className="mt-2 font-display text-lg font-semibold">{formatCurrency(group.variants[0]?.precioMayorista || 0)}</p></Card>
       </div>
+
+      {/* Las fotos van por producto padre: un agrupador con más de uno lleva un bloque por cada uno. */}
+      {fotoProductIds.map((id) => (
+        <FotosProducto
+          key={id}
+          productId={id}
+          puedeEditar={puedeEditar}
+          titulo={fotoProductIds.length > 1 ? `Fotos (producto ${id})` : "Fotos"}
+        />
+      ))}
 
       {cargaRapida && (
         <div className="mb-5">
