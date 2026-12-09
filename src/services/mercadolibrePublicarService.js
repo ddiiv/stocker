@@ -24,13 +24,14 @@
 const axios = require('axios');
 const { Op } = require('sequelize');
 const crypto = require('crypto');
-const { MercadoLibreAccount, MercadoLibreLink, MercadoLibreGuia, MercadoLibreFoto, PackComponente, Product, ProductVariant } = require('../models');
+const { Business, MercadoLibreAccount, MercadoLibreLink, MercadoLibreGuia, MercadoLibreFoto, PackComponente, Product, ProductVariant } = require('../models');
 const stockService = require('./stockService');
 const ml = require('./mercadolibreService');
 const guiasMl = require('./mercadolibreGuiasService');
 const { ejesDe } = require('./tiendaService');
 const { cantidadesPublicables } = require('./stockPublicableService');
 const { NO_ES_FERIA } = require('../utils/feria');
+const fotosStocker = require('./fotoService');
 
 const ML_API = 'https://api.mercadolibre.com';
 const TAG_3_CUOTAS = '3x_campaign';
@@ -71,6 +72,12 @@ const PARAMETROS_POR_DEFECTO = {
   fotosUrl: '',
 };
 
+// Con las fotos en Stocker no hay guía de isu: la cuenta no tiene tienda (la guía para esas cuentas es trabajo pendiente).
+const MENSAJE_SIN_GUIA = {
+  tienda: 'El producto no tiene guía de talles en isu: Mercado Libre la exige en ropa. Asignale una en el backoffice de isu.',
+  stocker: 'Las cuentas sin tienda isu todavía no tienen guía de talles: Mercado Libre la exige en ropa.',
+};
+
 const error400 = (mensaje) => Object.assign(new Error(mensaje), { status: 400 });
 
 function parametrosDe(cuenta) {
@@ -99,11 +106,18 @@ function validarParametros(entrada) {
   num('extraPct', 0, 90, 'El extra para descuentos');
   num('pesoGramos', 1, 100000, 'El peso en gramos');
   if (p.comisionPct + p.cuotasPct >= 100) throw error400('La comisión más las cuotas tienen que sumar menos de 100 %.');
-  try {
-    const u = new URL(String(p.tiendaUrl || ''));
-    if (u.protocol !== 'https:') throw new Error('x');
-    p.tiendaUrl = u.origin;
-  } catch { throw error400('La dirección de la tienda tiene que ser una URL https, como https://apiisu.up.railway.app.'); }
+  // De dónde salen las fotos: la tienda isu (como siempre) o las cargadas en Stocker, que no necesitan tienda.
+  p.fuenteFotos = entrada?.fuenteFotos ?? 'tienda';
+  if (!['tienda', 'stocker'].includes(p.fuenteFotos)) throw error400('La fuente de las fotos tiene que ser la tienda o Stocker.');
+  if (p.fuenteFotos === 'stocker' && !String(p.tiendaUrl || '').trim()) {
+    p.tiendaUrl = '';
+  } else {
+    try {
+      const u = new URL(String(p.tiendaUrl || ''));
+      if (u.protocol !== 'https:') throw new Error('x');
+      p.tiendaUrl = u.origin;
+    } catch { throw error400('La dirección de la tienda tiene que ser una URL https, como https://apiisu.up.railway.app.'); }
+  }
   p.fotosUrl = String(p.fotosUrl || '').trim();
   if (p.fotosUrl) {
     try {
@@ -121,16 +135,19 @@ async function cuentaDe(businessId) {
   return cuenta;
 }
 
+// `fuenteFotos` no vive en publicarConfig sino en el negocio (Business.fuenteFotos): sirve también sin cuenta de ML.
 async function parametros(businessId) {
-  return parametrosDe(await cuentaDe(businessId));
+  return { ...parametrosDe(await cuentaDe(businessId)), fuenteFotos: await fotosStocker.fuenteDe(businessId) };
 }
 
 /** Guarda los que vienen; los que faltan quedan como estaban. */
 async function guardarParametros(businessId, cambios) {
   const cuenta = await cuentaDe(businessId);
-  const nuevos = validarParametros({ ...parametrosDe(cuenta), ...(cambios || {}) });
+  const actual = await fotosStocker.fuenteDe(businessId);
+  const { fuenteFotos, ...nuevos } = validarParametros({ ...parametrosDe(cuenta), ...(cambios || {}), fuenteFotos: cambios?.fuenteFotos ?? actual });
   await cuenta.update({ publicarConfig: JSON.stringify(nuevos) });
-  return nuevos;
+  if (fuenteFotos !== actual) await Business.update({ fuenteFotos }, { where: { id: businessId } });
+  return { ...nuevos, fuenteFotos };
 }
 
 // ── Precio "al revés" ─────────────────────────────────────────────
@@ -420,7 +437,7 @@ function recortarFamilyName(nombre) {
  * con SU family_name, categoría y ficha, que es lo que hace que
  * ML las agrupe en la misma publicación. El modelo elegido es para los nuevos.
  */
-function armarVista({ productos, datos, parametros: params, modelo: elegido, propios = new Map(), fotos, publicados, guias = new Map() }) {
+function armarVista({ productos, datos, parametros: params, modelo: elegido, propios = new Map(), fotos, publicados, guias = new Map(), fuente = 'tienda' }) {
   return productos.map((pedido) => {
     const d = datos.get(pedido.skuAgrupador);
     const propio = propios.get(pedido.skuAgrupador) || null;
@@ -449,7 +466,7 @@ function armarVista({ productos, datos, parametros: params, modelo: elegido, pro
         ? `Este producto ya tiene publicación en Mercado Libre pero no se pudo leer (${propio.error}): probá de nuevo en un rato.`
         : 'Este producto ya tiene una publicación del formato viejo (con las variantes adentro): las que faltan se agregan a mano en Mercado Libre.')
       : null;
-    const guia = guias.get(pedido.skuAgrupador) || { problemas: [problema('SIN_GUIA_ISU', 'El producto no tiene guía de talles en isu: Mercado Libre la exige en ropa. Asignale una en el backoffice de isu.')], filas: {}, nombres: {} };
+    const guia = guias.get(pedido.skuAgrupador) || { problemas: [problema('SIN_GUIA_ISU', MENSAJE_SIN_GUIA[fuente])], filas: {}, nombres: {} };
     const costoProducto = Number(d.costo) || 0;
     const [suPublico, elDelModelo] = [publicoDe(d.genero), publicoDe(modelo.genero)];
     // Un producto unisex puede ir con cualquier modelo (se avisa); uno de hombre, mujer o niños, sólo con uno de su público.
@@ -467,7 +484,9 @@ function armarVista({ productos, datos, parametros: params, modelo: elegido, pro
       const problemas = [];
       if (v.esPack) problemas.push(problema('ES_PACK', 'Es un pack: se publica a mano.'));
       if (!precio) problemas.push(problema('SIN_COSTO', 'No tiene costo cargado en Stocker (ni la variante ni el producto).'));
-      if (!urls.length) problemas.push(problema('SIN_FOTOS', 'La tienda no tiene fotos de este color ni generales para este SKU.'));
+      if (!urls.length) problemas.push(problema('SIN_FOTOS', fuente === 'stocker'
+        ? 'No hay fotos de este color ni generales cargadas en Stocker: cargalas en el detalle del producto.'
+        : 'La tienda no tiene fotos de este color ni generales para este SKU.'));
       if (!guia.problemas.length && talleGuia == null) problemas.push(problema('TALLE_FUERA_DE_GUIA', `El talle "${v.talle ?? ''}" no está en la guía de talles de isu del producto: se publica cuando se agregue a la guía (las demás variantes salen igual).`));
       // El precio sobre el umbral cuenta 3 cuotas a 8,5 %: sólo valen si el modelo es Premium con el tag. Si no, ML cobraría otra cosa.
       if (precio?.llevaCuotas && !(modelo.tipo === 'gold_pro' && modelo.tresCuotas)) {
@@ -827,11 +846,11 @@ const problemaGuia = (guia, codigo, mensaje) => ({ ...guia, problemas: [...(guia
  * lee. La guía de ML se lee siempre que existe y se compara con la de isu: si difiere,
  * GUIA_ML_DISTINTA y no se publica.
  */
-async function resolverGuias({ businessId, productos, datos, guiasIsu, modeloDe, headers, http = ml.httpML, crearDe = new Set() }) {
+async function resolverGuias({ businessId, productos, datos, guiasIsu, modeloDe, headers, http = ml.httpML, crearDe = new Set(), fuente = 'tienda' }) {
   const memo = new Map(); // dominio|hash → resolución: dos productos con la misma guía comparten la creación
   const resolver = async (skuAgrupador, d) => {
     const guiaIsu = d.variantes.map((v) => guiasIsu.get(v.sku)).find(Boolean);
-    if (!guiaIsu) return { problemas: [problema('SIN_GUIA_ISU', 'El producto no tiene guía de talles en isu: Mercado Libre la exige en ropa. Asignale una en el backoffice de isu.')], filas: {}, nombres: {} };
+    if (!guiaIsu) return { problemas: [problema('SIN_GUIA_ISU', MENSAJE_SIN_GUIA[fuente])], filas: {}, nombres: {} };
     const modelo = modeloDe(skuAgrupador);
     const base = { problemas: [], filas: {}, nombres: {} };
     if (!modelo.dominio) return problemaGuia(base, 'SIN_DOMINIO_ML', 'La publicación modelo no trae dominio (domain_id): no se sabe qué medidas acepta la guía de ML.');
@@ -978,13 +997,14 @@ async function datosDeStocker(businessId, skus) {
 async function prepararVista(businessId, pedido, { fresco = false, http, crearGuias = false } = {}) {
   const { productos, modeloItemId } = validarPedido(pedido);
   const cuenta = await cuentaDe(businessId);
-  const params = parametrosDe(cuenta);
+  const fuente = await fotosStocker.fuenteDe(businessId);
+  const params = { ...parametrosDe(cuenta), fuenteFotos: fuente };
   const headers = { Authorization: `Bearer ${await ml.tokenValido(cuenta)}` };
   const clavePublicados = `publicados:${businessId}`;
   if (fresco) cache.delete(clavePublicados);
   const [modelo, indice, publicados, datos] = await Promise.all([
     conCache(`modelo:${businessId}:${modeloItemId}`, TTL_MODELO_MS, () => leerModelo(modeloItemId, { headers, mlUserId: cuenta.mlUserId })),
-    indiceDeFotos(params.tiendaUrl, params.fotosUrl || `${params.tiendaUrl}/fotos`, { http }),
+    fuente === 'stocker' ? fotosStocker.indiceStocker(businessId) : indiceDeFotos(params.tiendaUrl, params.fotosUrl || `${params.tiendaUrl}/fotos`, { http }),
     // Lo mismo que ve la sincronización, con los vínculos manuales: si no, un SKU vinculado a mano se publicaría de nuevo.
     conCache(clavePublicados, TTL_PUBLICADOS_MS, async () => (await ml.destinosDeLaCuenta(cuenta, businessId)).porSku),
     datosDeStocker(businessId, productos.map((p) => p.skuAgrupador)),
@@ -1001,8 +1021,8 @@ async function prepararVista(businessId, pedido, { fresco = false, http, crearGu
   }
   // El modelo de cada producto: su propia publicación si ya tiene una, o el elegido.
   const modeloDe = (sku) => { const m = propios.get(sku); return m && !m.error ? m : modelo; };
-  const resolver = (crearDe) => resolverGuias({ businessId, productos, datos, guiasIsu: indice.guiasPorSku, modeloDe, headers, http, crearDe });
-  const armar = (guias) => armarVista({ productos, datos, parametros: params, modelo, propios, fotos: indice.porSku, publicados, guias });
+  const resolver = (crearDe) => resolverGuias({ businessId, productos, datos, guiasIsu: indice.guiasPorSku, modeloDe, headers, http, crearDe, fuente });
+  const armar = (guias) => armarVista({ productos, datos, parametros: params, modelo, propios, fotos: indice.porSku, publicados, guias, fuente });
   let guias = await resolver(new Set());
   let vista = armar(guias);
   if (crearGuias) {
@@ -1026,7 +1046,7 @@ async function prepararVista(businessId, pedido, { fresco = false, http, crearGu
       prod.avisos.push(`No se pudo leer cómo figuran los colores en Mercado Libre (${textoDeError(e)}): las variantes nuevas van con el nombre de Stocker.`);
     }
   }
-  return { vista, modelo, modeloDe: (prod) => modeloDe(prod.skuAgrupador), params, headers, publicados, tienda: { url: params.tiendaUrl, fotosUrl: params.fotosUrl, productos: indice.productos, fallidos: indice.fallidos } };
+  return { vista, modelo, modeloDe: (prod) => modeloDe(prod.skuAgrupador), params, headers, publicados, tienda: fuente === 'stocker' ? null : { url: params.tiendaUrl, fotosUrl: params.fotosUrl, productos: indice.productos, fallidos: indice.fallidos } };
 }
 
 const resumenDeModelo = (m) => ({
@@ -1038,7 +1058,7 @@ const resumenDeModelo = (m) => ({
 
 async function vistaPrevia(businessId, pedido) {
   const { vista, modelo, params, tienda } = await prepararVista(businessId, pedido);
-  return { modelo: resumenDeModelo(modelo), parametros: params, tienda, productos: vista };
+  return { modelo: resumenDeModelo(modelo), parametros: params, tienda, fuenteFotos: params.fuenteFotos, productos: vista };
 }
 
 /** Los ítems a mandar: las variantes publicables, de los productos elegidos (y de `skus`, si se pide un subconjunto). */
@@ -1336,8 +1356,9 @@ async function sincronizarFotos(businessId, { simular = true, onProgreso, http, 
   const params = parametrosDe(cuenta);
   const headers = { Authorization: `Bearer ${await ml.tokenValido(cuenta)}` };
   const fotosUrl = params.fotosUrl || `${params.tiendaUrl}/fotos`;
-  cache.delete(`fotos:${params.tiendaUrl}:${fotosUrl}`); // las de recién, no las de hace 15 minutos
-  const indice = await indiceDeFotos(params.tiendaUrl, fotosUrl, { http });
+  const stocker = await fotosStocker.fuenteDe(businessId) === 'stocker';
+  if (!stocker) cache.delete(`fotos:${params.tiendaUrl}:${fotosUrl}`); // las de recién, no las de hace 15 minutos
+  const indice = stocker ? await fotosStocker.indiceStocker(businessId) : await indiceDeFotos(params.tiendaUrl, fotosUrl, { http });
   // Con productos de la tienda sin leer, sus SKU saldrían "sin fotos": mejor no tocar nada.
   if (indice.fallidos) throw Object.assign(new Error(`No se pudieron leer ${indice.fallidos} productos de la tienda: probá de nuevo en un rato.`), { status: 502 });
   const { porSku: publicados } = await ml.destinosDeLaCuenta(cuenta, businessId);
@@ -1389,6 +1410,7 @@ function guiaDeItem(it, g) {
 }
 
 async function asignarGuiasPublicadas(businessId, { simular = true, onProgreso = () => {}, http = ml.httpML, esperar = dormir } = {}) {
+  if (await fotosStocker.fuenteDe(businessId) === 'stocker') throw error400('Con las fotos en Stocker no hay guías de isu para asignar.');
   const cuenta = await cuentaDe(businessId);
   const params = parametrosDe(cuenta);
   const headers = { Authorization: `Bearer ${await ml.tokenValido(cuenta)}` };

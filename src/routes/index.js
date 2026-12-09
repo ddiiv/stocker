@@ -3,12 +3,13 @@ const multer = require('multer');
 const { requireAuth, requirePermission, requireAnyPermission, requireOwner } = require('../middleware/auth');
 const {
   loginLimiter, passwordResetLimiter, registerLimiter, reporteLimiter, frenoContrasenaDeSesion,
-  cotizacionLimiter,
+  cotizacionLimiter, subidaFotosLimiter,
 } = require('../middleware/rateLimit');
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 // El mismo multer, con el tope del logo de la factura (300 KB).
 const { recibirLogo } = require('../middleware/subidaLogo');
+const { recibirFoto } = require('../middleware/subidaFoto');
 
 const {
   register, login, employeeLogin, logout, me,
@@ -32,6 +33,7 @@ const { lookupCuit } = require('../controllers/arcaController');
 const arcaConfigCtrl = require('../controllers/arcaConfigController');
 const variantTypeCtrl = require('../controllers/variantTypeController');
 const telaCtrl = require('../controllers/telaController');
+const fotoCtrl = require('../controllers/fotoController');
 const skuCtrl = require('../controllers/skuController');
 const packCtrl = require('../controllers/packController');
 const businessCuitCtrl = require('../controllers/businessCuitController');
@@ -672,6 +674,13 @@ r.get   ('/products/buscar-variantes',                    requireAuth, requireAn
 r.post  ('/products/scan/lote',                          requireAuth, requireAnyPermission(['stock','ventas'],'ver'), productCtrl.scanLote);
 r.get   ('/products/scan/:codigo',                        requireAuth, requirePermission('stock','ver'),    productCtrl.scanLookup);
 r.post  ('/products/scan/stock',                          requireAuth, requirePermission('stock','editar'), productCtrl.scanAdjustStock);
+// Fotos de producto cargadas en Stocker (el resumen, antes de /products/:id).
+r.get   ('/products/fotos/resumen',                        requireAuth, requirePermission('stock','ver'),    fotoCtrl.resumen);
+r.get   ('/products/:id/fotos',                            requireAuth, requirePermission('stock','ver'),    fotoCtrl.listar);
+r.post  ('/products/:id/fotos',                            requireAuth, requirePermission('stock','editar'), subidaFotosLimiter, recibirFoto, fotoCtrl.subir);
+r.put   ('/products/:id/fotos/orden',                      requireAuth, requirePermission('stock','editar'), fotoCtrl.ordenar);
+r.patch ('/products/:id/fotos/:fotoId',                    requireAuth, requirePermission('stock','editar'), fotoCtrl.cambiar);
+r.delete('/products/:id/fotos/:fotoId',                    requireAuth, requirePermission('stock','editar'), fotoCtrl.borrar);
 r.get   ('/products/:id',                                 requireAuth, requirePermission('stock','ver'),    productCtrl.getProduct);
 r.post  ('/products',                                     requireAuth, requirePermission('stock','editar'), productCtrl.createProduct);
 r.put   ('/products/:id',                                 requireAuth, requirePermission('stock','editar'), productCtrl.updateProduct);

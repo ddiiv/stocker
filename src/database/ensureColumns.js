@@ -288,6 +288,8 @@ const COLUMNAS_ESPERADAS = {
     inactividadMin: { type: DataTypes.INTEGER, allowNull: true },
   },
   businesses: {
+    // De dónde salen las fotos de Mercado Libre. Sin default y sin relleno: lo que ya existe queda en NULL, que se lee como 'tienda'. Ver el modelo.
+    fuenteFotos: { type: DataTypes.STRING(10), allowNull: true },
     // Ver el modelo: cada cuántas horas sin uso se vuelve a pedir el segundo factor.
     dobleFactorVentanaH: { type: DataTypes.INTEGER, allowNull: true },
     // Minutos sin uso hasta que se cierra la sesión. Ver el modelo.

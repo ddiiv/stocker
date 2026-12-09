@@ -9,6 +9,12 @@ const db = require('../config/database');
 const Business = db.define('Business', {
   id:            { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
   nombreNegocio: { type: DataTypes.STRING(150), allowNull: false },
+  /*
+   * De dónde salen las fotos que Stocker le manda a Mercado Libre: 'tienda' (las lee de la tienda isu) o
+   * 'stocker' (las que se cargan en el detalle del producto). Las cuentas que ya existían quedan en NULL
+   * (ensureColumns no rellena), que se lee como 'tienda': Isuwaya sigue igual. Las nuevas nacen en 'stocker'.
+   */
+  fuenteFotos:   { type: DataTypes.STRING(10), allowNull: true, defaultValue: 'stocker' },
   ownerNombre:   { type: DataTypes.STRING(100), allowNull: false },
   ownerApellido: { type: DataTypes.STRING(100), allowNull: false },
   ownerTelefono: { type: DataTypes.STRING(30) },
@@ -959,6 +965,23 @@ const MercadoLibreFoto = db.define('MercadoLibreFoto', {
   mlItemId:   { type: DataTypes.STRING(30), allowNull: false },
   hash:       { type: DataTypes.STRING(64), allowNull: false },
 }, { tableName: 'mercadolibre_fotos', indexes: [{ unique: true, fields: ['businessId', 'mlItemId'] }] });
+
+// ─── ProductFoto (fotos de producto cargadas en Stocker) ─────────
+// Van por el producto padre (cada tela tiene las suyas). `clave` es al azar y sin ids: la URL de la foto es
+// pública. Cada foto son 4 archivos en el almacén (ver almacenFotos). Sin asociaciones: se filtra por businessId.
+// La crea `sync` (tabla nueva).
+const ProductFoto = db.define('ProductFoto', {
+  id:         { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
+  businessId: { type: DataTypes.INTEGER, allowNull: false },
+  productId:  { type: DataTypes.INTEGER, allowNull: false },
+  tipo:       { type: DataTypes.STRING(10), allowNull: false }, // 'color' | 'general'
+  color:      { type: DataTypes.STRING(60) },                   // nulo si es general; el valor tal como está en la variante
+  orden:      { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
+  clave:      { type: DataTypes.STRING(40), allowNull: false },
+  ancho:      { type: DataTypes.INTEGER, allowNull: false },
+  alto:       { type: DataTypes.INTEGER, allowNull: false },
+  alt:        { type: DataTypes.STRING(150) },
+}, { tableName: 'product_fotos', indexes: [{ fields: ['businessId', 'productId'] }] });
 
 /* ─── MercadoLibreMensaje (lo que escribe el comprador) ──────────
  *
@@ -2673,7 +2696,7 @@ module.exports = {
   Business, BusinessLocation, BusinessCuit, BusinessArcaConfig, ArcaToken, VariantType, Tela, VariantStock,
   ArcaIntento,
   MercadoLibreAccount,
-  MercadoLibreLink, MercadoLibreGuia, MercadoLibreFoto, MercadoLibreMensaje, MercadoLibreReclamo,
+  MercadoLibreLink, MercadoLibreGuia, MercadoLibreFoto, ProductFoto, MercadoLibreMensaje, MercadoLibreReclamo,
   PedidoPlataforma, PedidoPlataformaItem, PlataformaCobro,
   Role, Employee, EmployeeSession, SesionCuenta, PasswordResetCode, AccountChangeCode, Client,
   Product, ProductVariant, StockMovement, PrecioCambio, PrecioCambioDetalle,

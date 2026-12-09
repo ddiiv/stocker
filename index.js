@@ -184,8 +184,11 @@ app.disable('x-powered-by');
  * enteros en memoria para recién entonces rechazarlos — el límite terminaría
  * siendo la palanca del ataque en vez de la defensa.
  */
-const { burstLimiter, apiLimiter, publicLimiter } = require('./src/middleware/rateLimit');
+const { burstLimiter, apiLimiter, publicLimiter, fotosPublicasLimiter } = require('./src/middleware/rateLimit');
 const { filtrarPeticion, filtrarCuerpo } = require('./src/middleware/hardening');
+
+// Las fotos de producto son públicas y van antes de las ráfagas, con su propio cupo (ver fotosPublicasLimiter).
+app.get('/api/fotos/*', fotosPublicasLimiter, require('./src/controllers/fotoController').servirFoto);
 
 app.use(burstLimiter);
 app.use(filtrarPeticion);

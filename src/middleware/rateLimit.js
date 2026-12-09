@@ -255,7 +255,35 @@ const cotizacionLimiter = rateLimit({
   handler: respuesta('Ya mandaste varios pedidos de cotización seguidos. Ya los tenemos: te escribimos.'),
 });
 
+/*
+ * Subir fotos de producto: cada una se procesa con sharp (CPU y RAM nativa) y se guarda 4 veces.
+ * 300 por hora y por negocio alcanza para cargar un catálogo entero; más es un script. Va después de requireAuth.
+ */
+const subidaFotosLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 300,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: (req) => `negocio:${req.auth.businessId}`,
+  handler: respuesta('Subiste muchas fotos seguidas. Esperá un rato y seguí.'),
+});
+
+/*
+ * GET /api/fotos/*: pública, y va ANTES del limitador de ráfagas. Una grilla de 60 miniaturas, o
+ * Mercado Libre bajando las fotos de una tanda, se comerían el cupo de 60 pedidos cada 2 segundos y
+ * frenarían la API del usuario. Sólo lee archivos: tiene su cupo propio, más holgado.
+ */
+const fotosPublicasLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 1200,
+  standardHeaders: false,
+  legacyHeaders: false,
+  keyGenerator: (req) => ipKeyGenerator(req.ip),
+  handler: respuesta('Demasiadas peticiones. Probá de nuevo en un momento.'),
+});
+
 module.exports = {
+  subidaFotosLimiter, fotosPublicasLimiter,
   loginLimiter, passwordResetLimiter, registerLimiter, reporteLimiter, cotizacionLimiter,
   apiLimiter, burstLimiter, publicLimiter, frenoContrasenaDeSesion,
   claveIpMasEmail, claveDeSesion,

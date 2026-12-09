@@ -14,6 +14,7 @@ const pub = require('../src/services/mercadolibrePublicarService');
 const stockService = require('../src/services/stockService');
 const publicables = require('../src/services/stockPublicableService');
 const a = require('../src/services/mercadolibreAdminService');
+const fotosStocker = require('../src/services/fotoService');
 
 let ok = 0;
 let ko = 0;
@@ -84,6 +85,7 @@ ml.destinosDeLaCuenta = async () => ({
   publicaciones: Object.values(items),
   porSku: new Map([['N-S', { mlItemId: 'MLA1' }], ['N-M', { mlItemId: 'MLA2' }], ['N-L', { mlItemId: 'MLA3' }]]),
 });
+fotosStocker.fuenteDe = async () => 'tienda'; // los parámetros leen de dónde salen las fotos: sin base
 MercadoLibreAccount.findOne = async () => ({ businessId: 1, mlUserId: '77', publicarConfig: null });
 MercadoLibreLink.findAll = async () => links;
 MercadoLibreLink.update = async (cambios, { where }) => { linkCambios.push([where.businessId, where.mlItemId, cambios]); };

@@ -253,6 +253,38 @@ que mandarlos a un almacenamiento de objetos (S3, R2) y guardar la URL. Hoy no
 hace falta: el CAE, el número y los importes están en la base, que es lo que
 respalda la factura ante ARCA.
 
+### Fotos de producto
+
+Para los negocios que no tienen tienda isu, Stocker guarda las fotos que se cargan
+en el detalle del producto (cada foto son 4 archivos: 400, 800 y 1200 en webp, y
+la 1200 en jpg, porque Mercado Libre sólo acepta JPG y PNG). Las variables van sin
+valor en `.env.example`.
+
+| Variable | Dónde | Para qué |
+|---|---|---|
+| `R2_CUENTA`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | backend | el bucket R2 (los mismos nombres que usa isu). Tienen que estar las cuatro |
+| `CDN_IMAGENES` | backend **y** app | la dirección pública del bucket (`https://fotos.<dominio>`). El backend arma con ella las URL; la `app` la suma a la CSP (`img-src`) al arrancar: hay que redeployarla |
+| `FOTOS_DIR` | backend | alternativa sin R2: una carpeta en un volumen de Railway. Con `CDN_IMAGENES=https://<app>/api/fotos`. Ata el backend a una sola réplica |
+
+- Usá un bucket **propio de Stocker** (no el de isu: se mezclarían los clientes), con
+  un dominio público y un token con escritura sólo sobre ese bucket.
+- **Sin R2 ni `FOTOS_DIR`, en producción, la subida contesta 503** ("Las fotos todavía no
+  están habilitadas en este servidor"): el disco de Railway se borra en cada deploy y
+  las fotos se perderían. Listar y todo lo demás sigue andando.
+- Con R2 a medias (alguna variable pero no las cuatro) o sin `CDN_IMAGENES`, tampoco se
+  sube, y el aviso queda en el log al arrancar.
+- El backend no tiene dominio público: en modo disco las sirve `GET /api/fotos/*` (pública,
+  sin sesión, con su propio limitador antes del de ráfagas) a través del dominio del front.
+- Cada negocio elige de dónde salen las fotos de Mercado Libre (`businesses.fuenteFotos`):
+  `tienda` (lo que ya había: las cuentas existentes quedan así) o `stocker`. Es una
+  columna nueva que `ensureColumns` agrega en NULL (= `tienda`), y la tabla `product_fotos`
+  la crea `sync`: sin pasos manuales.
+- Topes: 5 por color y 5 generales por producto, 5000 fotos por negocio (unos 2,5 GB), 300
+  subidas por hora y por negocio.
+- Con la fuente `stocker` **no hay guía de talles** (la da la tienda isu): Mercado Libre
+  la exige en ropa y las variantes quedan bloqueadas con `SIN_GUIA_ISU`. Sirve para las
+  fotos de las publicaciones que ya existen; publicar ropa nueva en tanda queda pendiente.
+
 ### SKU de las variantes
 
 No lleva variables. Sí tiene un cambio de esquema que corre solo en el primer

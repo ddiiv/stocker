@@ -14,6 +14,7 @@
     "arca:generate-cert": "node scripts/generate-arca-cert.js"
   },
   "dependencies": {
+    "aws4fetch": "^1.0.20",
     "axios": "^1.7.2",
     "bcryptjs": "^2.4.3",
     "bwip-js": "^4.11.4",
@@ -34,6 +35,7 @@
     "pngjs": "^5.0.0",
     "qrcode": "^1.5.4",
     "sequelize": "^6.37.3",
+    "sharp": "^0.35.6",
     "tedious": "^18.6.1"
   },
   "devDependencies": {
