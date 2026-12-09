@@ -266,7 +266,7 @@ async function generateSalePdf(sale, items, business, { cliente, emisor } = {}) 
     y = drawSectionTitle(doc, sale.tipo === 'cotizacion' ? 'Cotización' : 'Comprobante de venta', y);
     const col1x = 50, col2x = 310;
     drawKeyValue(doc, col1x, y,     'Número',    sale.numero);
-    drawKeyValue(doc, col1x, y+14,  'Fecha',     dateTime(sale.fecha));
+    drawKeyValue(doc, col1x, y+14,  'Fecha',     dateTime(sale.createdAt || sale.fecha));
     drawKeyValue(doc, col1x, y+28,  'Estado',    (sale.estado || 'pendiente').toUpperCase());
     drawKeyValue(doc, col2x, y,     'Medio pago', sale.medioPago || '—');
     drawKeyValue(doc, col2x, y+14,  'Precio',    sale.esMayorista ? 'MAYORISTA' : 'MINORISTA');
@@ -375,7 +375,7 @@ async function generateSaleTicketPdf(sale, items, business, { cliente, emisor } 
     doc.moveDown(0.3);
     doc.font('Helvetica-Bold').fontSize(9).text(`${sale.tipo === 'cotizacion' ? 'COTIZACIÓN' : 'COMPROBANTE'} ${sale.numero}`, 8, doc.y, { width: innerW, align: 'center' });
     doc.font('Helvetica').fontSize(8);
-    doc.text(`Fecha: ${dateTime(sale.fecha)}`, 8, doc.y, { width: innerW, align: 'center' });
+    doc.text(`Fecha: ${dateTime(sale.createdAt || sale.fecha)}`, 8, doc.y, { width: innerW, align: 'center' });
 
     // Cliente
     doc.moveDown(0.3);

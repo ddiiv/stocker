@@ -1,6 +1,7 @@
 const path = require('path');
 const crypto = require('crypto');
 const { Op } = require('sequelize');
+const { isoArgentina } = require('../utils/fechaFiscal');
 const sequelize = require('../config/database');
 const { Sale, SaleItem, SaleCambio, SalePayment, PaymentMethod, ProductVariant, Product, Employee, BusinessLocation, Business, BusinessCuit, Client, Invoice, CashShift } = require('../models');
 const { citar } = require('../utils/sqlHelpers');
@@ -1175,7 +1176,8 @@ const createSale = async (req, res, next) => {
       cobradoPorEmployeeId: finalEstado === 'pagado' ? employeeId : null,
       notas,
       cotizacionId: cotizacionId || null,
-      fecha:       fecha || new Date().toISOString().slice(0, 10),
+      // El día en Argentina: en UTC, lo vendido después de las 21 h quedaba con fecha de mañana.
+      fecha:       fecha || isoArgentina(new Date()),
     }, { transaction: t });
     const numero = provisorio;
 
