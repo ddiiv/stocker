@@ -5,7 +5,7 @@ import { fetchSales, cobrarSale, nuevaClave } from "../services/salesService";
 import { mensajeDeError } from "../utils/errores";
 import { fetchPaymentMethods } from "../services/paymentMethodService";
 import PaymentSplit, { lineasParaApi, calcularTotales } from "../components/sales/PaymentSplit";
-import { formatCurrency, formatDate } from "../utils/formatters";
+import { formatCurrency, formatDateTime } from "../utils/formatters";
 import { PageHeader, EmptyState } from "../components/ui/Layout";
 import Modal from "../components/ui/Modal";
 import { medioPagoBadge } from "../utils/paymentBadge";
@@ -305,7 +305,7 @@ export default function SalesPage() {
                       {s.numero}
                     </Link>
                   </td>
-                  <td className="px-3 py-3 text-ink-700">{formatDate(s.fecha)}</td>
+                  <td className="px-3 py-3 text-ink-700">{formatDateTime(s.fecha)}</td>
                   <td className="px-3 py-3 text-ink-900">{s.cliente ? `${s.cliente.nombre} ${s.cliente.apellido || ""}`.trim() : "—"}</td>
                   <td className="px-3 py-3 text-ink-700">{s.empleado ? `${s.empleado.nombre} ${s.empleado.apellido || ""}`.trim() : "—"}</td>
                   <td className="hidden px-3 py-3 text-ink-700 xl:table-cell">{s.cantidadItems ?? 0}</td>
