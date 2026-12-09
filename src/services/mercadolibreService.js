@@ -210,6 +210,27 @@ export async function getMlFotosEstado() {
   return data;
 }
 
+/** Tipo de producto y ficha de Mercado Libre de cada producto (categoría, atributos obligatorios, ejes). */
+export async function buscarCategoriasMl(q) {
+  const { data } = await http.get("/mercadolibre/publicar/categorias", { params: { q } });
+  return data;
+}
+
+export async function getCategoriaMl(categoriaId) {
+  const { data } = await http.get(`/mercadolibre/publicar/categorias/${encodeURIComponent(categoriaId)}`);
+  return data;
+}
+
+export async function getFichaMl(skuAgrupador) {
+  const { data } = await http.get(`/mercadolibre/publicar/ficha/${encodeURIComponent(skuAgrupador)}`);
+  return data;
+}
+
+export async function guardarFichaMl(skuAgrupador, ficha) {
+  const { data } = await http.put(`/mercadolibre/publicar/ficha/${encodeURIComponent(skuAgrupador)}`, ficha);
+  return data;
+}
+
 export async function getMlPublicarEstado() {
   const { data } = await http.get("/mercadolibre/publicar/estado");
   return data;

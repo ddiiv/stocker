@@ -13,6 +13,7 @@ import { fetchProductGroups } from "../services/productService";
 import { resumenFotos, fotosDeGrupo } from "../services/fotoService";
 import { PageHeader, Card } from "../components/ui/Layout";
 import Modal from "../components/ui/Modal";
+import FichaMl from "../components/mercadolibre/FichaMl";
 
 const $ = (n) => `$${Math.round(Number(n) || 0).toLocaleString("es-AR")}`;
 const msg = (e, base) => e.response?.data?.message || base;
@@ -56,6 +57,9 @@ export default function MercadoLibrePublicarPage() {
   const [ajustes, setAjustes] = useState({});
   const [cargandoPrevia, setCargandoPrevia] = useState(false);
   const [desactualizada, setDesactualizada] = useState(false);
+  const [fichasSucias, setFichasSucias] = useState({}); // skuAgrupador → tiene cambios sin guardar en su ficha de ML
+  const hayFichaSucia = Object.values(fichasSucias).some(Boolean);
+  const ficharSucia = (sku, v) => setFichasSucias((x) => (Boolean(x[sku]) === v ? x : { ...x, [sku]: v }));
 
   // 4. Probar y publicar
   const [validacion, setValidacion] = useState(null);
@@ -151,7 +155,7 @@ export default function MercadoLibrePublicarPage() {
     try {
       setPrevia(await vistaPreviaMlPublicar(cuerpo()));
       setDesactualizada(false);
-    } catch (e) { setError(msg(e, "No se pudo armar la vista previa.")); }
+    } catch (e) { setError(msg(e, "No se pudo armar la vista previa.")); setDesactualizada(true); } // la vista que queda es la vieja: no se publica con ella
     setCargandoPrevia(false);
   }
 
@@ -200,7 +204,8 @@ export default function MercadoLibrePublicarPage() {
 
   const publicables = (previa?.productos || []).reduce((n, p) => n + p.publicables, 0);
   const corriendo = trabajo?.estado === "corriendo";
-  const puedePrevia = elegidos.length > 0 && /^MLA\d+$/i.test(modeloItemId.trim());
+  const modeloMal = modeloItemId.trim() !== "" && !/^MLA\d+$/i.test(modeloItemId.trim());
+  const puedePrevia = elegidos.length > 0 && !modeloMal;
 
   return (
     <div>
@@ -286,7 +291,7 @@ export default function MercadoLibrePublicarPage() {
         <Card>
           <p className="font-display text-sm font-semibold text-ink-950">2. Publicación modelo</p>
           <p className="mt-1 text-xs text-ink-600">
-            De ahí se copian la categoría, el tipo de publicación, la ficha técnica, el envío, la garantía y la guía de talles.
+            Obligatoria para ropa. Para otros productos es opcional: aporta tipo de publicación, envío y garantía; sin ella se publica como Clásica y no se ofrecen cuotas.
           </p>
           <div className="mt-3 flex gap-2">
             <input className="input font-mono" placeholder="MLA123456789" value={modeloItemId} onChange={(e) => { setModeloItemId(e.target.value); setDesactualizada(true); }} />
@@ -341,7 +346,8 @@ export default function MercadoLibrePublicarPage() {
         <button className="btn-primary" onClick={armarPrevia} disabled={!puedePrevia || cargandoPrevia}>
           {cargandoPrevia ? "Armando…" : previa ? "Actualizar vista previa" : "3. Ver vista previa"}
         </button>
-        {!puedePrevia && <span className="text-xs text-ink-500">Elegí al menos un producto y una publicación modelo (código MLA…).</span>}
+        {!puedePrevia && <span className="text-xs text-ink-500">{modeloMal ? "El código de la publicación modelo es MLA… (o dejalo vacío si ninguno de los productos es ropa)." : "Elegí al menos un producto."}</span>}
+        {hayFichaSucia && <span className="text-xs text-brass-600">Hay una ficha de Mercado Libre sin guardar: guardala antes de probar o publicar.</span>}
         {desactualizada && previa && <span className="text-xs text-brass-600">Cambiaste algo: actualizá la vista previa antes de probar o publicar.</span>}
       </div>
 
@@ -350,15 +356,15 @@ export default function MercadoLibrePublicarPage() {
           <Modelo m={previa.modelo} tienda={previa.tienda} />
           <div className="space-y-3">
             {previa.productos.map((p) => (
-              <Producto key={p.skuAgrupador} p={p} fuente={previa.fuenteFotos} aj={ajustes[p.skuAgrupador] || {}} ajustar={(c, v) => ajustar(p.skuAgrupador, c, v)} validacion={validacion} />
+              <Producto key={p.skuAgrupador} p={p} fuente={previa.fuenteFotos} aj={ajustes[p.skuAgrupador] || {}} ajustar={(c, v) => ajustar(p.skuAgrupador, c, v)} validacion={validacion} hayModelo={!!previa.modelo} armarPrevia={armarPrevia} ficharSucia={ficharSucia} />
             ))}
           </div>
 
           <div className="sticky bottom-0 mt-4 flex flex-wrap items-center gap-2 border-t border-line bg-paper-50 py-3">
-            <button className="btn-ghost" onClick={probar} disabled={validando || corriendo || desactualizada || !publicables}>
+            <button className="btn-ghost" onClick={probar} disabled={validando || corriendo || desactualizada || hayFichaSucia || !publicables}>
               {validando ? "Probando… puede tardar" : "Probar (no publica)"}
             </button>
-            <button className="btn-accent" onClick={() => setConfirmar(true)} disabled={corriendo || desactualizada || !publicables}>
+            <button className="btn-accent" onClick={() => setConfirmar(true)} disabled={corriendo || desactualizada || hayFichaSucia || !publicables}>
               Publicar {publicables} variante{publicables === 1 ? "" : "s"}
             </button>
             {aUnificar > 0 && (
@@ -393,10 +399,14 @@ export default function MercadoLibrePublicarPage() {
 function Modelo({ m, tienda }) {
   return (
     <div className="mb-3 rounded-md border border-line bg-paper-100 px-4 py-3 text-xs text-ink-700">
-      <p>
-        <strong>Modelo:</strong> {m.titulo} ({m.itemId}) · categoría {m.categoriaId} · tipo {m.tipo}
-        {m.tresCuotas ? " · con 3 cuotas" : ""}{m.genero ? ` · género ${m.genero}` : ""}{m.dominio ? ` · dominio ${m.dominio}` : ""}
-      </p>
+      {m ? (
+        <p>
+          <strong>Modelo:</strong> {m.titulo} ({m.itemId}) · categoría {m.categoriaId} · tipo {m.tipo}
+          {m.tresCuotas ? " · con 3 cuotas" : ""}{m.genero ? ` · género ${m.genero}` : ""}{m.dominio ? ` · dominio ${m.dominio}` : ""}
+        </p>
+      ) : (
+        <p><strong>Sin publicación modelo:</strong> los productos de tipo Otros salen como Clásica, con el envío de Mercado Libre y sin cuotas.</p>
+      )}
       {tienda && <p className="mt-1">Tienda: {tienda.productos} productos leídos{tienda.fallidos > 0 && <span className="text-brick-600"> · {tienda.fallidos} no se pudieron leer</span>}</p>}
     </div>
   );
@@ -424,13 +434,13 @@ function Problemas({ lista }) {
   ));
 }
 
-function Producto({ p, fuente, aj, ajustar, validacion }) {
+function Producto({ p, fuente, aj, ajustar, validacion, hayModelo, armarPrevia, ficharSucia }) {
   const [abierto, setAbierto] = useState(true);
   const extra = aj.extra ?? p.extraPct;
   // Las variantes se agrupan por color: cada color lleva sus fotos.
   const colores = new Map();
   p.variantes.forEach((v) => {
-    const k = v.color || "Sin color";
+    const k = v.color || (p.tipo === "otros" ? "Fotos generales" : "Sin color");
     if (!colores.has(k)) colores.set(k, []);
     colores.get(k).push(v);
   });
@@ -448,6 +458,7 @@ function Producto({ p, fuente, aj, ajustar, validacion }) {
       </button>
       {abierto && (
         <div className="space-y-4 border-t border-line px-4 py-4">
+          <FichaMl key={p.skuAgrupador} p={p} hayModelo={hayModelo} onGuardada={armarPrevia} onSucio={ficharSucia} />
           {p.problemas.length > 0 && <div><Problemas lista={p.problemas} /></div>}
           {p.avisos.map((a, i) => <p key={i} className="text-xs text-brass-600">{a}</p>)}
           {p.guia && <p className="text-xs text-ink-700">Guía de talles: "{p.guia.nombre}" — {p.guia.accion === "reusar" ? `se reusa la guía ${p.guia.chartId}` : p.guia.accion === "creada" ? `creada (${p.guia.chartId})` : "se crea al publicar"}</p>}
@@ -486,7 +497,7 @@ function Producto({ p, fuente, aj, ajustar, validacion }) {
                   : vs[0].fotos.slice(0, 8).map((f) => <img key={f} src={f} alt="" loading="lazy" className="h-14 w-14 rounded object-cover" />)}
               </div>
               <ul className="mt-3 divide-y divide-line">
-                {vs.map((v) => <Variante key={v.sku} v={v} r={validacion?.[v.sku]} />)}
+                {vs.map((v) => <Variante key={v.sku} v={v} r={validacion?.[v.sku]} skuAgrupador={p.skuAgrupador} />)}
               </ul>
             </div>
           ))}
@@ -496,11 +507,11 @@ function Producto({ p, fuente, aj, ajustar, validacion }) {
   );
 }
 
-function Variante({ v, r }) {
+function Variante({ v, r, skuAgrupador }) {
   return (
     <li className="py-1.5 text-xs">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <span className="w-10 font-medium text-ink-900">{v.talle || "Único"}</span>
+        <span className={`${v.talle || !v.ejesTexto ? "w-10" : "min-w-10"} font-medium text-ink-900`}>{v.talle || v.ejesTexto || "Único"}</span>
         <span className="font-mono text-[11px] text-ink-500">{v.sku}</span>
         <span className="text-ink-600">Stock {v.stock}</span>
         {v.precio && <span className="text-ink-600">{$(v.precio.publicado)}</span>}
@@ -511,6 +522,7 @@ function Variante({ v, r }) {
         )}
         {v.publicable && !r && <span className="text-teal-700">{v.stock > 0 ? "Lista" : "Lista: sin stock, queda pausada hasta que entre mercadería"}</span>}
         <Problemas lista={v.problemas} />
+        {v.problemas.some((x) => x.codigo === "FALTA_GTIN") && <Link className="text-brick-600 underline" to={`/stock/${encodeURIComponent(skuAgrupador)}`}>Cargalo en Stocker</Link>}
         {r?.ok && <span className="text-teal-700">Prueba OK</span>}
       </div>
       {r && !r.ok && <p className="mt-1 break-words text-brick-600">{(r.errores || []).join(" · ")}</p>}
