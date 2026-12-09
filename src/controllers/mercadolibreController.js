@@ -1,6 +1,7 @@
 const ml = require('../services/mercadolibreService');
 const mlPedidos = require('../services/mercadolibrePedidosService');
 const mlPublicar = require('../services/mercadolibrePublicarService');
+const mlFicha = require('../services/mercadolibreFichaService');
 const mlAdmin = require('../services/mercadolibreAdminService');
 const trabajos = require('../services/trabajosService');
 const { log, sinDatos } = require('../utils/logger');
@@ -210,7 +211,10 @@ const importarEstado = async (req, res, next) => {
  * Publicar en Mercado Libre desde Stocker. Ver mercadolibrePublicarService.
  *
  * GET/PUT /mercadolibre/publicar/parametros   precio, tienda de las fotos
- * POST    /mercadolibre/publicar/vista-previa { productos, modeloItemId }
+ * POST    /mercadolibre/publicar/vista-previa { productos, modeloItemId? }  (el modelo sólo es obligatorio para la ropa)
+ * GET     /mercadolibre/publicar/categorias?q=café molido      busca la categoría de ML de lo que se vende
+ * GET     /mercadolibre/publicar/categorias/:categoriaId       sus atributos (obligatorios, valores, unidades)
+ * GET/PUT /mercadolibre/publicar/ficha/:skuAgrupador           tipo de producto (ropa/otros) y su ficha
  * GET     /mercadolibre/publicar/medidas      ?modelo=MLA1,MLA2&dominio=T_SHIRTS: las medidas que acepta ML (lectura)
  * POST    /mercadolibre/publicar/validar      igual + skus?: lo que diría ML, sin crear
  * POST    /mercadolibre/publicar              igual + skus?: arranca la tanda (202)
@@ -226,6 +230,19 @@ const publicarGuardarParametros = async (req, res, next) => {
 
 const publicarVistaPrevia = async (req, res, next) => {
   try { res.json(await mlPublicar.vistaPrevia(req.auth.businessId, req.body || {})); } catch (e) { next(e); }
+};
+
+const publicarCategorias = async (req, res, next) => {
+  try { res.json(await mlFicha.buscarCategoriasDe(req.auth.businessId, req.query.q)); } catch (e) { next(e); }
+};
+const publicarCategoria = async (req, res, next) => {
+  try { res.json(await mlFicha.categoriaDe(req.auth.businessId, req.params.categoriaId)); } catch (e) { next(e); }
+};
+const publicarFicha = async (req, res, next) => {
+  try { res.json(await mlFicha.obtenerFicha(req.auth.businessId, req.params.skuAgrupador)); } catch (e) { next(e); }
+};
+const publicarGuardarFicha = async (req, res, next) => {
+  try { res.json(await mlFicha.guardarFicha(req.auth.businessId, req.params.skuAgrupador, req.body || {})); } catch (e) { next(e); }
 };
 
 // GET /mercadolibre/publicar/medidas?modelo=MLA1,MLA2&dominio=T_SHIRTS[&crudo=1]: lo que acepta ML para las guías (sólo lectura).
@@ -523,5 +540,5 @@ const notificacion = async (req, res) => {
 };
 
 module.exports = { status, authUrl, callback, disconnect, preview, sync, importarPedidos, getLocales, setLocales, listLinks, upsertLink, deleteLink, notificacion, cobertura, republicar, reactivar, importarEstado,
-  publicarParametros, publicarGuardarParametros, publicarVistaPrevia, publicarMedidas, publicarValidar, publicarDescuento, publicarUnificarColores, publicarTanda, publicarEstado, publicarFotos, publicarFotosEstado, publicarGuias, publicarGuiasEstado,
+  publicarParametros, publicarGuardarParametros, publicarVistaPrevia, publicarCategorias, publicarCategoria, publicarFicha, publicarGuardarFicha, publicarMedidas, publicarValidar, publicarDescuento, publicarUnificarColores, publicarTanda, publicarEstado, publicarFotos, publicarFotosEstado, publicarGuias, publicarGuiasEstado,
   adminVincular, adminDesvincular, adminListar, adminDescripcion, adminGuardarDescripcion, adminNombre, adminEstado, adminColores, adminCalcular, adminPreciosVista, adminPreciosAplicar, adminPreciosEstado };

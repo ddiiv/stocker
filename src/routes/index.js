@@ -575,6 +575,10 @@ const permisoPublicar = [requireAuth, requirePermission('integraciones','editar'
 r.get   ('/mercadolibre/publicar/parametros',   ...permisoPublicar, mlCtrl.publicarParametros);
 r.put   ('/mercadolibre/publicar/parametros',   ...permisoPublicar, mlCtrl.publicarGuardarParametros);
 r.post  ('/mercadolibre/publicar/vista-previa', ...permisoPublicar, mlCtrl.publicarVistaPrevia);
+r.get   ('/mercadolibre/publicar/categorias',   ...permisoPublicar, mlCtrl.publicarCategorias);
+r.get   ('/mercadolibre/publicar/categorias/:categoriaId', ...permisoPublicar, mlCtrl.publicarCategoria);
+r.get   ('/mercadolibre/publicar/ficha/:skuAgrupador', ...permisoPublicar, mlCtrl.publicarFicha);
+r.put   ('/mercadolibre/publicar/ficha/:skuAgrupador', ...permisoPublicar, mlCtrl.publicarGuardarFicha);
 r.get   ('/mercadolibre/publicar/medidas',      ...permisoPublicar, mlCtrl.publicarMedidas);
 r.post  ('/mercadolibre/publicar/validar',      ...permisoPublicar, mlCtrl.publicarValidar);
 r.post  ('/mercadolibre/publicar/descuento',    ...permisoPublicar, mlCtrl.publicarDescuento);

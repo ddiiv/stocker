@@ -43,7 +43,7 @@ const dormir = (ms) => new Promise((listo) => setTimeout(listo, ms));
  * servidor": acá sale con el pedido que falló y el texto de ML.
  */
 function conMotivo(e) {
-  if (e.status || !(e.isAxiosError || e.response)) return e;
+  if ((e.status && !e.isAxiosError) || !(e.isAxiosError || e.response)) return e;
   // Sin la query: no aporta y puede llevar datos.
   const pedido = `${String(e.config?.method || '').toUpperCase()} ${String(e.config?.url || '').replace(ML_API, '').split('?')[0]}`.trim();
   return Object.assign(new Error(`Mercado Libre rechazó un pedido (${pedido || 'sin datos'}). ${pub.textoDeError(e)}`), { status: 502 });

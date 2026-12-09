@@ -956,6 +956,24 @@ const MercadoLibreGuia = db.define('MercadoLibreGuia', {
   nombre:     { type: DataTypes.STRING(80) },
 }, { tableName: 'mercadolibre_guias', indexes: [{ unique: true, fields: ['businessId', 'hash'] }] });
 
+// ─── MercadoLibreFicha (qué tipo de cosa es un producto para publicarlo en ML, y su ficha) ─────
+// Sin fila el producto es 'ropa' (guía de talles de isu, ficha copiada de la publicación modelo): así
+// publica todo lo que ya existe. 'otros' (café, electrónica, hogar...) se define por la categoría de ML:
+// los atributos que esa categoría pide se guardan acá, una vez por producto (skuAgrupador). La crea `sync`.
+const MercadoLibreFicha = db.define('MercadoLibreFicha', {
+  id:           { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
+  businessId:   { type: DataTypes.INTEGER, allowNull: false },
+  skuAgrupador: { type: DataTypes.STRING(80), allowNull: false },
+  tipo:         { type: DataTypes.STRING(10), allowNull: false, defaultValue: 'ropa' }, // 'ropa' | 'otros'
+  categoriaId:  { type: DataTypes.STRING(20) },
+  // JSON {"BRAND":{"value_name":"Cabrales"},"COFFEE_FORMAT":{"value_id":"1","value_name":"Molido"}}
+  atributos:    { type: DataTypes.TEXT },
+  // JSON {"peso":"NET_WEIGHT","color":"COLOR"}: nombre del eje de las variantes (sin tildes, minúsculas) → atributo de ML; null = publicación aparte
+  ejes:         { type: DataTypes.TEXT },
+  // JSON [{"id":"WARRANTY_TYPE","value_name":"Garantía del vendedor"}]: sólo se usa si no hay publicación modelo con garantía
+  garantia:     { type: DataTypes.TEXT },
+}, { tableName: 'mercadolibre_fichas', indexes: [{ unique: true, fields: ['businessId', 'skuAgrupador'] }] });
+
 // ─── MercadoLibreFoto (qué fotos de la tienda se le mandaron a cada publicación) ─────
 // ML no devuelve la URL de origen de una foto: sin esto no hay forma de saber si una publicación ya tiene
 // las fotos de la tienda. El hash es de la lista de URLs mandada. La crea `sync` (tabla nueva).
@@ -2705,7 +2723,7 @@ module.exports = {
   Business, BusinessLocation, BusinessCuit, BusinessArcaConfig, ArcaToken, VariantType, Tela, VariantStock,
   ArcaIntento,
   MercadoLibreAccount,
-  MercadoLibreLink, MercadoLibreGuia, MercadoLibreFoto, ProductFoto, FotoArchivo, MercadoLibreMensaje, MercadoLibreReclamo,
+  MercadoLibreLink, MercadoLibreGuia, MercadoLibreFicha, MercadoLibreFoto, ProductFoto, FotoArchivo, MercadoLibreMensaje, MercadoLibreReclamo,
   PedidoPlataforma, PedidoPlataformaItem, PlataformaCobro,
   Role, Employee, EmployeeSession, SesionCuenta, PasswordResetCode, AccountChangeCode, Client,
   Product, ProductVariant, StockMovement, PrecioCambio, PrecioCambioDetalle,
