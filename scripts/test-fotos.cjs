@@ -280,6 +280,7 @@ const tit = (t) => console.log(`\n\x1b[1m${t}\x1b[0m`);
     chk('los wrappers del almacén fallan como rechazo (lo atrapa un .catch), no como excepción síncrona', 'rechazó', rechazo);
     chk('con lugar de nuevo, se puede subir otra general', 201, (await subir(A, pA.id, jpeg800, { tipo: 'general' })).status);
     chk('borrar una que ya no existe es 404', 404, (await A('DELETE', `/products/${pA.id}/fotos/${aBorrar.id}`)).status);
+    chk('un id con formato raro (1e1, 0x10) no borra ninguna foto: 404', [404, 404], [(await A('DELETE', `/products/${pA.id}/fotos/1e1`)).status, (await A('DELETE', `/products/${pA.id}/fotos/0x10`)).status]);
 
     tit('5. OTRO NEGOCIO NO VE NI TOCA NADA');
     const fotoDeA = lista.colores[0].fotos[0];

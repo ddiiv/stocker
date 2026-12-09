@@ -31,7 +31,10 @@ const TOPES = { porColor: FOTOS_POR_COLOR, generales: FOTOS_GENERALES, negocio: 
 const fallo = (status, codigo, message) => Object.assign(new Error(message), { status, detalles: { codigo } });
 class FotoInvalida extends Error {}
 
-const claveColor = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase();
+// Un objeto (color[x]=1 en el formulario) no es un color: sin esto, String() revienta con un 500.
+// Sólo dígitos: Number('1e1') o Number('0x10') borrarían otra foto.
+const idDeFoto = (v) => (/^\d{1,9}$/.test(String(v)) ? Number(v) : 0);
+const claveColor = (s) => String(typeof s === 'object' ? '' : (s ?? '')).normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase();
 
 /** El color de una variante: el eje que se llama "color" (sin caer al talle, como ejesDe); nulo si no tiene. */
 function colorDe(v) {
@@ -238,7 +241,7 @@ async function cambiar(businessId, productId, fotoId, { tipo, color, alt } = {})
   const t = await db.transaction();
   try {
     await Product.findOne({ where: { id: prod.id, businessId }, attributes: ['id'], lock: t.LOCK.UPDATE, transaction: t });
-    const foto = await ProductFoto.findOne({ where: { id: Number(fotoId) || 0, businessId, productId: prod.id }, transaction: t });
+    const foto = await ProductFoto.findOne({ where: { id: idDeFoto(fotoId), businessId, productId: prod.id }, transaction: t });
     if (!foto) throw fallo(404, 'FOTO_NO_ENCONTRADA', 'Foto no encontrada.');
     const cambios = {};
     if (alt !== undefined) {
@@ -262,7 +265,7 @@ async function cambiar(businessId, productId, fotoId, { tipo, color, alt } = {})
 async function borrar(businessId, productId, fotoId) {
   // Borrar vale también con el producto dado de baja: es la única forma de liberar el tope del negocio.
   const prod = await productoDe(businessId, productId);
-  const foto = await ProductFoto.findOne({ where: { id: Number(fotoId) || 0, businessId, productId: prod.id } });
+  const foto = await ProductFoto.findOne({ where: { id: idDeFoto(fotoId), businessId, productId: prod.id } });
   if (!foto) throw fallo(404, 'FOTO_NO_ENCONTRADA', 'Foto no encontrada.');
   // Sin almacén los archivos no se pueden borrar: mejor avisar antes que dejar la fila afuera y los archivos huérfanos.
   const est = almacen.estado();
