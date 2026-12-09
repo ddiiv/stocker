@@ -892,6 +892,9 @@ const createSale = async (req, res, next) => {
       // La venta queda esperando: sin cobrar, con la mercadería apartada.
       enEspera = false,
     } = req.body;
+    if (fecha && (!/^\d{4}-\d{2}-\d{2}$/.test(fecha) || Number.isNaN(Date.parse(fecha)))) {
+      throw Object.assign(new Error("La fecha de la venta tiene que ser un día válido (AAAA-MM-DD)."), { status: 400 });
+    }
 
     if (!items.length) throw Object.assign(new Error('La venta necesita al menos un ítem.'), { status: 400 });
 
@@ -1829,7 +1832,7 @@ const cambiarClienteSale = async (req, res, next) => {
     if (!version || !Number.isFinite(new Date(version).getTime())) {
       throw Object.assign(new Error('Falta la versión de la venta que estabas viendo: recargala y volvé a intentar.'), { status: 400 });
     }
-    if (clientId !== null && !Number.isInteger(clientId)) {
+    if (clientId !== null && !(Number.isInteger(clientId) && clientId > 0)) {
       throw Object.assign(new Error('Indicá el cliente, o null para dejar la venta sin cliente.'), { status: 400 });
     }
 
