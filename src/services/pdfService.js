@@ -60,15 +60,17 @@ function money(v) {
     minimumFractionDigits: 2, maximumFractionDigits: 2,
   }).format(Number(v) || 0);
 }
+// El servidor corre en UTC: sin la zona, la hora sale 3 h adelantada y la fecha cambia a las 21 h.
+const ZONA_AR = 'America/Argentina/Buenos_Aires';
 function dateTime(d) {
   // 24 horas: un comprobante se lee de un vistazo y "01:14 p. m." no ayuda.
   return new Intl.DateTimeFormat('es-AR', {
     day: '2-digit', month: '2-digit', year: 'numeric',
-    hour: '2-digit', minute: '2-digit', hour12: false,
+    hour: '2-digit', minute: '2-digit', hour12: false, timeZone: ZONA_AR,
   }).format(new Date(d));
 }
 function dateOnly(d) {
-  return new Intl.DateTimeFormat('es-AR', { day:'2-digit', month:'2-digit', year:'numeric' }).format(new Date(d));
+  return new Intl.DateTimeFormat('es-AR', { day:'2-digit', month:'2-digit', year:'numeric', timeZone: ZONA_AR }).format(new Date(d));
 }
 function variantDesc(item) {
   return [
@@ -264,7 +266,7 @@ async function generateSalePdf(sale, items, business, { cliente, emisor } = {}) 
     y = drawSectionTitle(doc, sale.tipo === 'cotizacion' ? 'Cotización' : 'Comprobante de venta', y);
     const col1x = 50, col2x = 310;
     drawKeyValue(doc, col1x, y,     'Número',    sale.numero);
-    drawKeyValue(doc, col1x, y+14,  'Fecha',     dateOnly(sale.fecha));
+    drawKeyValue(doc, col1x, y+14,  'Fecha',     dateTime(sale.fecha));
     drawKeyValue(doc, col1x, y+28,  'Estado',    (sale.estado || 'pendiente').toUpperCase());
     drawKeyValue(doc, col2x, y,     'Medio pago', sale.medioPago || '—');
     drawKeyValue(doc, col2x, y+14,  'Precio',    sale.esMayorista ? 'MAYORISTA' : 'MINORISTA');
@@ -373,7 +375,7 @@ async function generateSaleTicketPdf(sale, items, business, { cliente, emisor } 
     doc.moveDown(0.3);
     doc.font('Helvetica-Bold').fontSize(9).text(`${sale.tipo === 'cotizacion' ? 'COTIZACIÓN' : 'COMPROBANTE'} ${sale.numero}`, 8, doc.y, { width: innerW, align: 'center' });
     doc.font('Helvetica').fontSize(8);
-    doc.text(`Fecha: ${dateOnly(sale.fecha)}`, 8, doc.y, { width: innerW, align: 'center' });
+    doc.text(`Fecha: ${dateTime(sale.fecha)}`, 8, doc.y, { width: innerW, align: 'center' });
 
     // Cliente
     doc.moveDown(0.3);
