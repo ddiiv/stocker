@@ -1,12 +1,13 @@
 /*
  * Dónde quedan las fotos de producto que se cargan en Stocker.
  *
- * Con las cuatro variables de R2 (R2_CUENTA, R2_BUCKET, R2_ACCESS_KEY_ID,
- * R2_SECRET_ACCESS_KEY) van al bucket, y su dirección pública sale del dominio
- * CDN_IMAGENES. Sin R2 van a disco (FOTOS_DIR) y las sirve Stocker mismo por
- * GET /api/fotos/*: el backend no tiene dominio público, Mercado Libre llega por
- * el del front. En producción el disco sin volumen pierde todo en cada deploy:
- * por eso ahí, sin R2 ni FOTOS_DIR, el almacén queda "no listo" y no deja subir.
+ * Tres lugares, en este orden:
+ *   1. R2 (R2_CUENTA, R2_BUCKET, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY y CDN_IMAGENES).
+ *   2. Disco (FOTOS_DIR, una carpeta de un volumen).
+ *   3. La base de datos de Stocker (tabla foto_archivos): lo que se usa si no hay nada de lo anterior. Sin
+ *      configurar nada, sobrevive a los deploys y entra en los respaldos. Para pocas fotos es lo más simple.
+ * Con disco o base las sirve Stocker mismo por GET /api/fotos/*: el backend no tiene dominio público, Mercado
+ * Libre llega por el del front (la dirección sale de FRONTEND_URL).
  *
  * Cada foto son 4 archivos (400, 800 y 1200 en webp, y la 1200 en jpg: ML sólo
  * acepta JPG y PNG, y con R2 no hay quien convierta al pedirla). El nombre que
@@ -39,8 +40,8 @@ function estado(env = process.env) {
     if (!env.CDN_IMAGENES) return { listo: false, modo: 'r2', motivo: 'La configuración de las fotos está incompleta en este servidor.' };
     return { listo: true, modo: 'r2', motivo: null };
   }
-  if (env.FOTOS_DIR || env.NODE_ENV !== 'production') return { listo: true, modo: 'disco', motivo: null };
-  return { listo: false, modo: null, motivo: 'Las fotos todavía no están habilitadas en este servidor.' };
+  if (env.FOTOS_DIR) return { listo: true, modo: 'disco', motivo: null };
+  return { listo: true, modo: 'db', motivo: null };
 }
 
 // Un R2 a medio configurar no cae al disco en silencio: queda dicho en el log al arrancar.
@@ -50,8 +51,17 @@ function estado(env = process.env) {
   else if (hay.length && !process.env.CDN_IMAGENES) log.warn('fotos', 'R2 sin CDN_IMAGENES: las fotos no se pueden subir');
 }
 
-/** La base pública de las URL: el dominio de R2 o, en disco, la ruta de este mismo servidor. */
-const base = () => (process.env.CDN_IMAGENES || '').replace(/\/+$/, '') || '/api/fotos';
+/**
+ * La base pública de las URL: el dominio de R2 (CDN_IMAGENES) o, en disco y base, la ruta de este mismo servidor
+ * en el dominio público del front (FRONTEND_URL / FRONTEND_DOMAIN). Sin ninguno (desarrollo), una ruta relativa.
+ */
+function base(env = process.env) {
+  const cdn = (env.CDN_IMAGENES || '').replace(/\/+$/, '');
+  if (cdn) return cdn;
+  let front = (env.FRONTEND_URL || '').split(',')[0].trim() || (env.FRONTEND_DOMAIN || '').trim();
+  if (front && !/^https?:\/\//.test(front)) front = `https://${front}`;
+  return `${front.replace(/\/+$/, '')}/api/fotos`;
+}
 
 // ── Disco ─────────────────────────────────────────────────────────
 
@@ -76,6 +86,27 @@ const disco = {
   },
   async borrar(archivo) {
     await fs.promises.rm(rutaEnDisco(archivo), { force: true });
+  },
+};
+
+// ── Base de datos ─────────────────────────────────────────────────
+
+const enBase = {
+  async guardar(archivo, datos, tipo) {
+    validar(archivo);
+    const { FotoArchivo } = require('../models');
+    await FotoArchivo.upsert({ archivo, tipo: tipo || 'application/octet-stream', datos });
+  },
+  async leer(archivo) {
+    validar(archivo);
+    const { FotoArchivo } = require('../models');
+    const f = await FotoArchivo.findByPk(archivo);
+    return f ? Buffer.from(f.datos) : null;
+  },
+  async borrar(archivo) {
+    validar(archivo);
+    const { FotoArchivo } = require('../models');
+    await FotoArchivo.destroy({ where: { archivo } });
   },
 };
 
@@ -124,7 +155,7 @@ const enR2 = {
 function almacen() {
   const e = estado();
   if (!e.listo) throw new Error(e.motivo);
-  return e.modo === 'r2' ? enR2 : disco;
+  return e.modo === 'r2' ? enR2 : e.modo === 'db' ? enBase : disco;
 }
 
 module.exports = {

@@ -145,7 +145,7 @@ const tit = (t) => console.log(`\n\x1b[1m${t}\x1b[0m`);
     chk('entra el negocio B', 200, (await B('POST', '/auth/login', { email: negB.email, password: 'QaPrueba2026!' })).status);
     chk('el almacén es el de disco y está listo', { listo: true, modo: 'disco', motivo: null }, almacen.estado());
     chk('un negocio nuevo nace con las fotos en Stocker', 'stocker', (await Business.findByPk(negA.id)).fuenteFotos);
-    chk('sin R2 ni FOTOS_DIR, en producción, no está listo (motivo en castellano)', [false, null, 'Las fotos todavía no están habilitadas en este servidor.'],
+    chk('sin R2 ni FOTOS_DIR (ni siquiera en producción) usa la base: está listo', [true, 'db', null],
       Object.values(almacen.estado({ NODE_ENV: 'production' })));
     chk('R2 a medias no cae al disco en silencio', [false, null], Object.values(almacen.estado({ R2_CUENTA: 'x', FOTOS_DIR: '/tmp/x' })).slice(0, 2));
     chk('R2 sin CDN_IMAGENES tampoco', false, almacen.estado({ R2_CUENTA: 'a', R2_BUCKET: 'b', R2_ACCESS_KEY_ID: 'c', R2_SECRET_ACCESS_KEY: 'd' }).listo);
@@ -341,6 +341,31 @@ const tit = (t) => console.log(`\n\x1b[1m${t}\x1b[0m`);
     const limpiar = lista.generales[1];
     const sinFuente = await A('DELETE', `/products/${pA.id}/fotos/${limpiar.id}`);
     chk('borrar sigue permitido', [200, false], [sinFuente.status, idsDe(sinFuente.json).includes(limpiar.id)]);
+
+    tit('8b. SIN R2 NI CARPETA: LAS FOTOS VAN A LA BASE');
+    {
+      const { FotoArchivo } = require('../src/models');
+      const dirAntes = process.env.FOTOS_DIR;
+      const fuenteAntes = (await Business.findByPk(negA.id)).fuenteFotos;
+      await Business.update({ fuenteFotos: 'stocker' }, { where: { id: negA.id } });
+      process.env.FOTOS_DIR = '';
+      try {
+        const pDb = await prod(negA, `QAFOTO-DB-${SUF}`, [['Negro', 'M']]);
+        const sub = await subir(A, pDb.id, jpeg800, { tipo: 'general' });
+        chk('con el almacén en la base: 201 y modo db', [201, 'db'], [sub.status, sub.json?.almacen?.modo ?? almacen.estado().modo]);
+        const fdb = await ProductFoto.findOne({ where: { productId: pDb.id } });
+        const filas = await FotoArchivo.count({ where: { archivo: [`${fdb.clave}-400.webp`, `${fdb.clave}-800.webp`, `${fdb.clave}-1200.webp`, `${fdb.clave}-1200.jpg`] } });
+        chk('quedan los 4 archivos en la tabla foto_archivos', 4, filas);
+        const rw = await pedirCrudo(`/api/fotos/${fdb.clave}-400.webp`);
+        const rj = await pedirCrudo(`/api/fotos/${fdb.clave}-1200.jpg`);
+        chk('se sirven por la ruta pública: webp y jpg con cache largo', [200, 'image/webp', 200, 'image/jpeg', 'public, max-age=31536000, immutable'], [rw.status, rw.h['content-type'], rj.status, rj.h['content-type'], rj.h['cache-control']]);
+        chk('y son imágenes de verdad', ['webp', 'jpeg'], [(await sharp(rw.cuerpo).metadata()).format, (await sharp(rj.cuerpo).metadata()).format]);
+        chk('una clave que no está en la base es 404', 404, (await pedirCrudo(`/api/fotos/s/aaaaaaaaaaaa/bbbbbbbbbbbbbbbb-400.webp`)).status);
+        const borr = await A('DELETE', `/products/${pDb.id}/fotos/${fdb.id}`);
+        chk('borrar: 200 y no queda ningún archivo en la tabla', [200, 0], [borr.status, await FotoArchivo.count({ where: { archivo: `${fdb.clave}-400.webp` } })]);
+        chk('la foto borrada da 404', 404, (await pedirCrudo(`/api/fotos/${fdb.clave}-400.webp`)).status);
+      } finally { process.env.FOTOS_DIR = dirAntes; await Business.update({ fuenteFotos: fuenteAntes }, { where: { id: negA.id } }); }
+    }
 
     tit('9. PARÁMETROS DE PUBLICACIÓN');
     chk('fuente inválida es 400', 400, (() => { try { pub.validarParametros({ fuenteFotos: 'otra' }); return 0; } catch (e) { return e.status; } })());

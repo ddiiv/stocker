@@ -268,12 +268,13 @@ valor en `.env.example`.
 
 - Usá un bucket **propio de Stocker** (no el de isu: se mezclarían los clientes), con
   un dominio público y un token con escritura sólo sobre ese bucket.
-- **Sin R2 ni `FOTOS_DIR`, en producción, la subida contesta 503** ("Las fotos todavía no
-  están habilitadas en este servidor"): el disco de Railway se borra en cada deploy y
-  las fotos se perderían. Listar y todo lo demás sigue andando.
+- **Sin R2 ni `FOTOS_DIR` (lo normal para pocas fotos): las fotos se guardan en la base de datos** (tabla
+  `foto_archivos`, la crea `sync`). No hace falta configurar nada: sobreviven a los deploys y entran
+  en los respaldos de la base. La dirección pública para Mercado Libre sale de `FRONTEND_URL`
+  (`https://<front>/api/fotos`). Con muchas fotos conviene pasar a R2 (cada foto ocupa unos 400 KB).
 - Con R2 a medias (alguna variable pero no las cuatro) o sin `CDN_IMAGENES`, tampoco se
   sube, y el aviso queda en el log al arrancar.
-- El backend no tiene dominio público: en modo disco las sirve `GET /api/fotos/*` (pública,
+- El backend no tiene dominio público: en modo disco o base las sirve `GET /api/fotos/*` (pública,
   sin sesión, con su propio limitador antes del de ráfagas) a través del dominio del front.
 - Cada negocio elige de dónde salen las fotos de Mercado Libre (`businesses.fuenteFotos`):
   `tienda` (lo que ya había: las cuentas existentes quedan así) o `stocker`. Es una

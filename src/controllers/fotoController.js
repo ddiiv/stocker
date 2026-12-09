@@ -30,12 +30,24 @@ const resumen = async (req, res, next) => {
   } catch (e) { next(e); }
 };
 
-// GET /api/fotos/*  (pública, sin sesión). Sólo en modo disco: con R2 las baja el navegador del bucket.
+// GET /api/fotos/*  (pública, sin sesión). En modo disco o base: con R2 las baja el navegador del bucket.
 const servirFoto = async (req, res) => {
   const rel = req.params[0] || '';
   const noEncontrada = () => res.status(404).json({ message: 'No encontrado.' });
-  if (almacen.estado().modo !== 'disco' || !almacen.PATRON.test(rel)) return noEncontrada();
+  const modo = almacen.estado().modo;
+  if (!['disco', 'base', 'db'].includes(modo) || !almacen.PATRON.test(rel)) return noEncontrada();
   try {
+    if (modo === 'db') {
+      const datos = await almacen.leer(rel);
+      if (!datos) return noEncontrada();
+      res.set({
+        'Content-Type': rel.endsWith('.jpg') ? 'image/jpeg' : 'image/webp',
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        'X-Content-Type-Options': 'nosniff',
+        'Cross-Origin-Resource-Policy': 'cross-origin',
+      });
+      return res.send(datos);
+    }
     const ruta = almacen.rutaEnDisco(rel);
     if (!(await fs.promises.stat(ruta)).isFile()) return noEncontrada();
     res.set({

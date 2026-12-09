@@ -966,6 +966,15 @@ const MercadoLibreFoto = db.define('MercadoLibreFoto', {
   hash:       { type: DataTypes.STRING(64), allowNull: false },
 }, { tableName: 'mercadolibre_fotos', indexes: [{ unique: true, fields: ['businessId', 'mlItemId'] }] });
 
+// ─── FotoArchivo (los archivos de las fotos cuando se guardan en la base) ─────────
+// Sin R2 ni volumen, las fotos de Stocker se guardan acá: sobreviven a los deploys y entran en los respaldos de la
+// base. Son pocas (4 archivos por foto, ~400 KB). `archivo` es el nombre del almacén (s/<12 hex>/<16 hex>-400.webp).
+const FotoArchivo = db.define('FotoArchivo', {
+  archivo: { type: DataTypes.STRING(60), primaryKey: true },
+  tipo:    { type: DataTypes.STRING(30), allowNull: false },
+  datos:   { type: DataTypes.BLOB('long'), allowNull: false },
+}, { tableName: 'foto_archivos' });
+
 // ─── ProductFoto (fotos de producto cargadas en Stocker) ─────────
 // Van por el producto padre (cada tela tiene las suyas). `clave` es al azar y sin ids: la URL de la foto es
 // pública. Cada foto son 4 archivos en el almacén (ver almacenFotos). Sin asociaciones: se filtra por businessId.
@@ -2696,7 +2705,7 @@ module.exports = {
   Business, BusinessLocation, BusinessCuit, BusinessArcaConfig, ArcaToken, VariantType, Tela, VariantStock,
   ArcaIntento,
   MercadoLibreAccount,
-  MercadoLibreLink, MercadoLibreGuia, MercadoLibreFoto, ProductFoto, MercadoLibreMensaje, MercadoLibreReclamo,
+  MercadoLibreLink, MercadoLibreGuia, MercadoLibreFoto, ProductFoto, FotoArchivo, MercadoLibreMensaje, MercadoLibreReclamo,
   PedidoPlataforma, PedidoPlataformaItem, PlataformaCobro,
   Role, Employee, EmployeeSession, SesionCuenta, PasswordResetCode, AccountChangeCode, Client,
   Product, ProductVariant, StockMovement, PrecioCambio, PrecioCambioDetalle,
