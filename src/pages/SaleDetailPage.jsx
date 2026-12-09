@@ -293,8 +293,8 @@ export default function SaleDetailPage() {
          */
         subtitle={
           sale.tipo === "cotizacion"
-            ? `Presupuesto · ${formatDateTime(sale.fecha)} · no descuenta stock ni se cobra`
-            : `Venta · ${formatDateTime(sale.fecha)}`
+            ? `Presupuesto · ${formatDateTime(sale.createdAt || sale.fecha)} · no descuenta stock ni se cobra`
+            : `Venta · ${formatDateTime(sale.createdAt || sale.fecha)}`
         }
         actions={
           <div className="flex items-center gap-2 flex-wrap">
