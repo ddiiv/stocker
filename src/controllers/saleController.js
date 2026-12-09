@@ -325,13 +325,34 @@ async function exigirMismoLocal(sale, auth, t) {
  * siempre, que es lo que hacen el puente mayorista y los scripts). Va en el cuerpo y
  * no en un header porque el puente llama a createSale con un req armado a mano.
  */
-function claveDe(body) {
+const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+function codigoCorto(texto, largo) {
+  const h = crypto.createHmac('sha256', String(process.env.JWT_SECRET || 'stocker')).update(texto).digest();
+  return Array.from(h.subarray(0, largo), (b) => B32[b % 32]).join('');
+}
+/*
+ * El código público de quien opera: negocio y caja (empleado; el dueño es la caja 0), derivados con un secreto del
+ * servidor. No es el id de la base ni se puede adivinar desde él. Toda clave de operación lleva este prefijo, así
+ * dos cajas o dos negocios nunca comparten clave aunque generen el mismo azar.
+ */
+const PREFIJO_CLAVE = /^[A-Z2-7]{5}-[A-Z2-7]{4}-/;
+const prefijoClave = (auth) => `${codigoCorto(`neg:${auth.businessId}`, 5)}-${codigoCorto(`caja:${auth.businessId}:${auth.employeeId || 0}`, 4)}`;
+
+function claveDe(body, auth) {
   const clave = body?.claveOperacion;
   if (clave === undefined || clave === null) return null;
   if (typeof clave !== 'string' || !/^[A-Za-z0-9-]{16,64}$/.test(clave)) {
     throw Object.assign(new Error('La clave de operación no es válida: 16 a 64 letras, números o guiones.'), { status: 400 });
   }
-  return clave;
+  const prefijo = prefijoClave(auth);
+  if (PREFIJO_CLAVE.test(clave)) {
+    if (!clave.startsWith(`${prefijo}-`)) {
+      throw Object.assign(new Error('La clave de operación es de otra caja o de otro negocio.'), { status: 400, detalles: { codigo: 'CLAVE_AJENA' } });
+    }
+    return clave;
+  }
+  // Una clave sin código (el POS actual): el servidor se lo pone, para que quede atada a esta caja.
+  return `${prefijo}-${clave}`.slice(0, 64);
 }
 
 // La venta tal como la devuelve el alta.
@@ -861,7 +882,7 @@ const createSale = async (req, res, next) => {
   const t = await sequelize.transaction();
   try {
     // Un reintento (corte de red, timeout del proxy) devuelve la venta que ya se registró, sin tocar nada más.
-    const clave = claveDe(req.body);
+    const clave = claveDe(req.body, req.auth);
     const previa = clave && await Sale.findOne({
       where: { businessId: req.auth.businessId, claveOperacion: clave }, attributes: ['id'], transaction: t,
     });
@@ -1315,7 +1336,7 @@ const createSale = async (req, res, next) => {
     if (choqueDeClaveOperacion(error)) {
       try {
         const ya = await Sale.findOne({
-          where: { businessId: req.auth.businessId, claveOperacion: req.body.claveOperacion }, attributes: ['id'],
+          where: { businessId: req.auth.businessId, claveOperacion: claveDe(req.body, req.auth) }, attributes: ['id'],
         });
         if (ya) return res.json({ ...(await ventaDeAlta(ya.id)).toJSON(), repetida: true });
       } catch (e) { return next(e); }
@@ -1338,7 +1359,7 @@ const createSale = async (req, res, next) => {
 const cobrarSale = async (req, res, next) => {
   const t = await sequelize.transaction();
   try {
-    const clave = claveDe(req.body);
+    const clave = claveDe(req.body, req.auth);
 
     // Mismo criterio que al vender: si cobra un empleado, la plata entra a su
     // caja. El turno es lo primero que se traba (en compartido, hasta el commit): el
@@ -1675,7 +1696,7 @@ const editarSale = async (req, res, next) => {
       throw Object.assign(new Error('Una venta no se pasa a fiada desde la edición: anulala y hacela de nuevo.'), { status: 400 });
     }
 
-    const clave = claveDe(req.body);
+    const clave = claveDe(req.body, req.auth);
     const editor = req.auth.employeeId || null;
 
     // Mismo criterio que al vender o cobrar: la plata y el stock de un empleado van con su turno.

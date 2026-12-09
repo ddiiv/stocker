@@ -190,12 +190,15 @@ const arFecha = (d) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Arg
   const k = `qapb-dupclave-${SUF}`;
   const dup = await Promise.all([1, 2, 3, 4, 5].map(() => vta(cajas[0], 2, { claveOperacion: k })));
   info('doble envío simultáneo x5', dup.map((r) => `${r.status}${r.json?.repetida ? 'R' : ''}`));
-  chk('doble envío: una sola venta', 1, await Sale.count({ where: { businessId: negocio.id, claveOperacion: k } }));
+  chk('doble envío: una sola venta', 1, await Sale.count({ where: { businessId: negocio.id, claveOperacion: { [require('sequelize').Op.endsWith]: k } } }));
   chk('doble envío: todos 2xx', 0, dup.filter((r) => r.status >= 300).length);
   const dup2 = await vta(cajas[0], 2, { claveOperacion: k }); info('reintento secuencial', [dup2.status, dup2.json?.repetida, dup2.json?.numero === dup[0].json?.numero]);
   chk('reintento devuelve mismo número', true, dup2.json?.numero === dup.find((r) => r.status < 300).json.numero);
   const dup3 = await cajas[1]('POST', '/api/sales', { tipo: 'venta', estado: 'pagado', items: [{ productVariantId: V.id, cantidad: 1 }], pagos: [{ paymentMethodId: efectivo.id, monto: 1000 }], claveOperacion: k });
   info('misma clave desde otra caja', [dup3.status, dup3.json?.numero, dup3.json?.empleado?.id ?? dup3.json?.employeeId]);
+  chk('misma clave desde otra caja: es otra venta (la clave lleva el código de la caja)', [201, false, true], [dup3.status, Boolean(dup3.json?.repetida), dup3.json?.numero !== dup.find((r) => r.status < 300).json.numero]);
+  const ajena = await cajas[1]('POST', '/api/sales', { tipo: 'venta', estado: 'pagado', items: [{ productVariantId: V.id, cantidad: 1 }], pagos: [{ paymentMethodId: efectivo.id, monto: 1000 }], claveOperacion: 'ABCDE-FGHJ-' + 'a'.repeat(20) });
+  chk('clave con código de otra caja o negocio: 400 CLAVE_AJENA', [400, 'CLAVE_AJENA'], [ajena.status, ajena.json?.codigo]);
   // stock conservado
   const totalVendidas = await SaleItem.sum('cantidad', { include: [], where: { productVariantId: V.id } });
   const fila = await VariantStock.findOne({ where: { productVariantId: V.id, locationId: L1.id } });

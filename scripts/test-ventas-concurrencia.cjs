@@ -211,7 +211,7 @@ const clave = () => `qa-vc-${Date.now().toString(36)}-${(nClave++).toString(36)}
     {
       const c = await nuevaCaja(L1);
       const [v] = await variantes(1, 50);
-      const cuenta = (k) => Sale.count({ where: { businessId: negocio.id, claveOperacion: k } });
+      const cuenta = (k) => Sale.count({ where: { businessId: negocio.id, claveOperacion: { [require('sequelize').Op.endsWith]: k } } });
 
       const k1 = clave();
       const a1 = await c.api('POST', '/api/sales', pagada([it(v)], { claveOperacion: k1 }));
