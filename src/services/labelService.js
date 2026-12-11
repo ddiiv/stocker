@@ -159,16 +159,16 @@ function recortar(doc, texto, maxAncho) {
 }
 
 /*
- * El encabezado en una línea; si no entra, en dos (modelo arriba; tela y color abajo): en la percha
- * hacen falta los tres, y cortar el modelo o el color deja la etiqueta sin el dato que se busca.
+ * El encabezado en una línea; si no entra, en dos (modelo y categoría arriba; tela y color abajo): en la
+ * percha hacen falta todos, y cortar el final deja la etiqueta sin el dato que se busca.
  */
-function escribirEncabezado(doc, partes, x, maxAncho) {
-  const [nombre, ...resto] = partes.filter(Boolean);
-  if (!nombre) return;
-  const una = [nombre, ...resto].join('  ');
-  const lineas = !resto.length || doc.widthOfString(una) <= maxAncho
+function escribirEncabezado(doc, grupos, x, maxAncho) {
+  const [arriba, abajo] = grupos.map((g) => g.join('  '));
+  const una = [arriba, abajo].filter(Boolean).join('  ');
+  if (!una) return;
+  const lineas = !arriba || !abajo || doc.widthOfString(una) <= maxAncho
     ? [[una, CABECERA_Y + 0.9]]
-    : [[nombre, CABECERA_Y - 0.5], [resto.join('  '), CABECERA_Y + 2.1]];
+    : [[arriba, CABECERA_Y - 0.5], [abajo, CABECERA_Y + 2.1]];
   for (const [texto, y] of lineas) doc.text(recortar(doc, texto, maxAncho), x, y * MM, { lineBreak: false });
 }
 
@@ -243,7 +243,7 @@ function dibujar(doc, { encabezado, talle, codigo, soloCode128, sku }) {
 }
 
 /*
- * Arma el encabezado de una variante: modelo, tela y color (el talle va aparte, a la derecha).
+ * Arma el encabezado de una variante: [modelo, categoría] y [tela, color] (el talle va aparte, a la derecha).
  *
  * `modelo` va primero porque es lo que identifica la prenda de un vistazo en la
  * góndola; si el producto no tiene modelo cargado se usa el título, que siempre
@@ -251,10 +251,9 @@ function dibujar(doc, { encabezado, talle, codigo, soloCode128, sku }) {
  */
 function encabezadoDe(producto, variante) {
   return [
-    producto.modelo || producto.titulo,
-    producto.tela,
-    variante.variante1Valor,
-  ].filter(Boolean);
+    [producto.modelo || producto.titulo, producto.categoria],
+    [producto.tela, variante.variante1Valor],
+  ].map((g) => g.filter(Boolean));
 }
 
 const TOPE = 5000;
