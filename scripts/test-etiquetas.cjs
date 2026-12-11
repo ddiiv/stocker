@@ -22,18 +22,18 @@ const chk = (t, esperado, obtuvo) => {
 };
 const tit = (t) => console.log(`\n\x1b[1m${t}\x1b[0m`);
 
-const prod = (modelo, categoria, titulo) => ({ modelo, categoria, titulo });
+const prod = (modelo, tela, titulo) => ({ modelo, tela, titulo });
 const vari = (sku, color, talle, codigoBarras = null) =>
   ({ sku, codigoBarras, variante1Valor: color, variante2Valor: talle });
 
 (async () => {
   tit('1. ENCABEZADO');
-  chk('modelo, categoría y color', ['BOSTON', 'Buzos', 'Crema'],
-    __encabezadoDe(prod('BOSTON', 'Buzos'), vari('X', 'Crema', 'L')));
-  chk('sin modelo usa el título', ['Buzo Canguro', 'Buzos', 'Crema'],
-    __encabezadoDe(prod(null, 'Buzos', 'Buzo Canguro'), vari('X', 'Crema', 'L')));
-  chk('sin color no deja huecos', ['BOSTON', 'Buzos'],
-    __encabezadoDe(prod('BOSTON', 'Buzos'), vari('X', null, 'L')));
+  chk('modelo, tela y color', ['BOSTON', 'Frisa', 'Crema'],
+    __encabezadoDe(prod('BOSTON', 'Frisa'), vari('X', 'Crema', 'L')));
+  chk('sin modelo usa el título', ['Buzo Canguro', 'Frisa', 'Crema'],
+    __encabezadoDe(prod(null, 'Frisa', 'Buzo Canguro'), vari('X', 'Crema', 'L')));
+  chk('sin tela ni color no deja huecos', ['BOSTON'],
+    __encabezadoDe(prod('BOSTON', null), vari('X', null, 'L')));
 
   tit('2. CANTIDADES');
   const contar = (items) => { const { total } = generarEtiquetas(items); return total; };

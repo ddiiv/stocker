@@ -159,35 +159,17 @@ function recortar(doc, texto, maxAncho) {
 }
 
 /*
- * Arma el encabezado sacrificando el nombre, nunca el color.
- *
- * Recortando la cadena entera se pierde lo último, que es el color — y en una
- * percha el color es lo que se busca; el nombre completo ya se ve en la prenda.
- * Con un producto sin modelo cargado el título es largo y el resultado era
- * "Buzo Canguro Oversize  Buzos  B…", justo el dato que hacía falta.
- *
- * Así que se acorta el nombre hasta que entren categoría y color enteros, y
- * sólo si aun con el nombre en su mínimo no alcanza, se recorta el resto.
+ * El encabezado en una línea; si no entra, en dos (modelo arriba; tela y color abajo): en la percha
+ * hacen falta los tres, y cortar el modelo o el color deja la etiqueta sin el dato que se busca.
  */
-function armarEncabezado(doc, partes, maxAncho) {
+function escribirEncabezado(doc, partes, x, maxAncho) {
   const [nombre, ...resto] = partes.filter(Boolean);
-  if (!nombre) return '';
-
-  const cola = resto.join('  ');
-  const completo = cola ? `${nombre}  ${cola}` : nombre;
-  if (doc.widthOfString(completo) <= maxAncho) return completo;
-
-  // El nombre cede hasta un mínimo legible; menos que eso no identifica nada.
-  const MINIMO = 6;
-  let corto = nombre;
-  while (corto.length > MINIMO) {
-    corto = corto.slice(0, -1);
-    const intento = cola ? `${corto}…  ${cola}` : `${corto}…`;
-    if (doc.widthOfString(intento) <= maxAncho) return intento;
-  }
-
-  // Ni así entra: se recorta todo junto, que es lo último que queda.
-  return recortar(doc, completo, maxAncho);
+  if (!nombre) return;
+  const una = [nombre, ...resto].join('  ');
+  const lineas = !resto.length || doc.widthOfString(una) <= maxAncho
+    ? [[una, CABECERA_Y + 0.9]]
+    : [[nombre, CABECERA_Y - 0.5], [resto.join('  '), CABECERA_Y + 2.1]];
+  for (const [texto, y] of lineas) doc.text(recortar(doc, texto, maxAncho), x, y * MM, { lineBreak: false });
 }
 
 /*
@@ -212,7 +194,7 @@ function dibujar(doc, { encabezado, talle, codigo, soloCode128, sku }) {
   doc.font('Helvetica-Bold').fontSize(6.6);
   const espacioTexto = util - (talle ? doc.fontSize(11).widthOfString(talle) + 3 * MM : 0);
   doc.fontSize(6.6);
-  doc.text(armarEncabezado(doc, encabezado, espacioTexto), izq, (CABECERA_Y + 0.9) * MM, { lineBreak: false });
+  escribirEncabezado(doc, encabezado, izq, espacioTexto);
 
   // ── Barras ──
   let anchos;
@@ -261,7 +243,7 @@ function dibujar(doc, { encabezado, talle, codigo, soloCode128, sku }) {
 }
 
 /*
- * Arma el encabezado de una variante: modelo, categoría y color.
+ * Arma el encabezado de una variante: modelo, tela y color (el talle va aparte, a la derecha).
  *
  * `modelo` va primero porque es lo que identifica la prenda de un vistazo en la
  * góndola; si el producto no tiene modelo cargado se usa el título, que siempre
@@ -270,7 +252,7 @@ function dibujar(doc, { encabezado, talle, codigo, soloCode128, sku }) {
 function encabezadoDe(producto, variante) {
   return [
     producto.modelo || producto.titulo,
-    producto.categoria,
+    producto.tela,
     variante.variante1Valor,
   ].filter(Boolean);
 }
