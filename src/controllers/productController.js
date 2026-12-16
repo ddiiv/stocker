@@ -689,6 +689,9 @@ const deleteProduct = async (req, res, next) => {
       await liberarCodigos({ producto: product }, transaction);
       await product.update({ activo: false }, { transaction });
     });
+    // La tienda (isu) se entera ya de que sus variantes dejaron de existir, sin esperar su revisión.
+    const ids = (await ProductVariant.findAll({ where: { productId: product.id }, attributes: ['id'] })).map((v) => v.id);
+    await stockService.avisarLote(req.auth.businessId, ids.map((id) => ({ id })));
     res.status(204).send();
   } catch (error) { next(error); }
 };

@@ -47,6 +47,9 @@ async function darDeBaja(variant, { businessId, employeeId = null }) {
     }, { transaction: t });
   });
 
+  // Sin importar si había stock que mover: la tienda (isu) tiene que enterarse ya y no en su próxima revisión.
+  await stockService.avisarCambioDeStock(businessId, variant.id);
+
   const avisos = [];
   if (apartadas) avisos.push(`Tenía ${apartadas} unidad(es) apartada(s) para pedidos online: el pedido sigue en Envíos del Día para despacharlo o cancelarlo.`);
   try {

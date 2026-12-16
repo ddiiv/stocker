@@ -70,7 +70,15 @@ const { errorHandler } = require('../src/middleware/errorHandler');
     }
 
     // (a) Baja de una variante: deja de viajar y las hermanas siguen.
+    // La baja le avisa a isu (NOTIFY stock_cambio) aunque no haya stock que mover: así reacciona en ~20 s y no en 10 min.
+    const stockService = require('../src/services/stockService');
+    const avisados = [];
+    const [orig1, orig2] = [stockService.avisarCambioDeStock, stockService.avisarLote];
+    stockService.avisarCambioDeStock = async (neg, id) => { avisados.push([neg, id]); return true; };
+    stockService.avisarLote = async (neg, vs) => { for (const v of vs) avisados.push([neg, v.id]); };
     await darDeBaja(A.vs[1], { businessId: negocio.id });
+    assert.deepEqual(avisados, [[negocio.id, A.vs[1].id]], 'la baja de variante avisa a la tienda');
+    avisados.length = 0;
     for (const origen of ['tienda', 'isuwaya']) {
       const skus = skusDe(await catalogo(origen));
       assert.ok(!skus.includes(`${sello}-A-ROJO`), `${origen}: la variante dada de baja no viaja`);
@@ -84,6 +92,8 @@ const { errorHandler } = require('../src/middleware/errorHandler');
     // (b) Baja del producto entero: no viaja ninguna de sus variantes, aunque sigan activo=true.
     await new Promise((res, rej) => deleteProduct({ params: { id: B.p.id }, auth: { businessId: negocio.id } }, { status: () => ({ send: res }) }, rej));
     assert.equal((await m.ProductVariant.findByPk(B.vs[0].id)).activo, true, 'las variantes del producto dado de baja quedan activas');
+    assert.deepEqual(avisados.map(([, id]) => id).sort(), B.vs.map((v) => v.id).sort(), 'la baja del producto avisa por cada una de sus variantes');
+    stockService.avisarCambioDeStock = orig1; stockService.avisarLote = orig2;
     for (const origen of ['tienda', 'isuwaya']) {
       const c = await catalogo(origen);
       assert.ok(!c.productos.some((p) => p.skuAgrupador === `${sello}-B`), `${origen}: el producto dado de baja no viaja`);
