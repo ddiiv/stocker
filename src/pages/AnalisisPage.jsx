@@ -45,7 +45,8 @@ function Variacion({ valor, sufijo = "" }) {
 export default function AnalisisPage() {
   const hoy = new Date();
   const haceUnAnio = new Date(hoy); haceUnAnio.setMonth(haceUnAnio.getMonth() - 12);
-  const iso = (d) => d.toISOString().slice(0, 10);
+  // Día local del navegador (toISOString es UTC: de 21 a 24 hs manda la fecha de mañana).
+  const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
   const [desde, setDesde] = useState(iso(haceUnAnio));
   const [hasta, setHasta] = useState(iso(hoy));
