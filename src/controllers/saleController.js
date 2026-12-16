@@ -588,7 +588,7 @@ async function clienteDelNegocio(clientId, businessId, t) {
  * @returns {Promise<{enrichedItems: Array, subtotal: number, descuento: number,
  *                    pctFinal: number, total: number, esMayorista: boolean}>}
  */
-async function armarVenta({ businessId, locationId, items, descuentoPct = 0, descuentoMonto }, t) {
+async function armarVenta({ businessId, locationId, items, descuentoPct = 0, descuentoMonto, yaEnLaVenta = new Set() }, t) {
   if (!Array.isArray(items) || !items.length) {
     throw Object.assign(new Error('La venta necesita al menos un ítem.'), { status: 400 });
   }
@@ -737,6 +737,10 @@ async function armarVenta({ businessId, locationId, items, descuentoPct = 0, des
   for (const item of items) {
     const variant = porId.get(Number(item.productVariantId));
     if (variant.activo === false || variant.producto.activo === false) {
+      // Una prenda dada de baja no se agrega a una venta. La que ya estaba (una espera armada) se puede cobrar igual.
+      if (!yaEnLaVenta.has(variant.id)) {
+        throw Object.assign(new Error(`${variant.producto.titulo} (${variant.sku}) está dada de baja: sacala del carrito.`), { status: 409, detalles: { codigo: 'VARIANTE_DE_BAJA', productVariantId: variant.id } });
+      }
       avisos.push(`${variant.producto.titulo} (${variant.sku}) está dada de baja: la venta sale igual. Si la seguís vendiendo, volvé a cargarla.`);
       log.info('venta', 'venta de una variante dada de baja', { variantId: variant.id, businessId });
     }
@@ -960,10 +964,10 @@ const createSale = async (req, res, next) => {
      *
      * Una cotización no fía nada: todavía no hay venta.
      */
-    const condicionPago = condicionPedida === 'cuenta_corriente' && tipo !== 'cotizacion'
+    let condicionPago = condicionPedida === 'cuenta_corriente' && tipo !== 'cotizacion'
       ? 'cuenta_corriente'
       : 'contado';
-    const esFiado = condicionPago === 'cuenta_corriente';
+    let esFiado = condicionPago === 'cuenta_corriente';
 
     if (esFiado && !clientId) {
       throw Object.assign(
@@ -984,8 +988,8 @@ const createSale = async (req, res, next) => {
      *                      queda en el local no puede descontar stock.
      */
     // En espera: nunca cobrada ni entregada, lo que llegue en `estado` o `pagos` se ignora.
-    const finalEstado = tipo === 'cotizacion' || esFiado || enEsperaPedida ? 'pendiente' : (estado || 'pendiente');
-    const sacaMercaderia = tipo === 'cotizacion' || enEsperaPedida
+    let finalEstado = tipo === 'cotizacion' || esFiado || enEsperaPedida ? 'pendiente' : (estado || 'pendiente');
+    let sacaMercaderia = tipo === 'cotizacion' || enEsperaPedida
       ? false
       : (esFiado ? descontarStock !== false : finalEstado === 'pagado');
 
@@ -1142,11 +1146,16 @@ const createSale = async (req, res, next) => {
     // plata que todavía no entró.
     // Una cotización tampoco cobra: es un presupuesto. Si llegaran `pagos`
     // se guardarían líneas de cobro sobre plata que nadie entregó.
-    if (esFiado && tipo !== 'cotizacion' && total <= 0) {
-      throw Object.assign(new Error('Una venta sin cargo no se fía: cobrala, queda en $0.'), { status: 400 });
+    // Fiada de $0 (un regalo, un descuento del 100 %): no hay deuda que anotar, así que sale como venta pagada sin cargo.
+    const sinCargoFiado = esFiado && tipo !== 'cotizacion' && total <= 0;
+    if (sinCargoFiado) {
+      esFiado = false;
+      condicionPago = 'contado';
+      finalEstado = enEsperaPedida ? 'pendiente' : 'pagado';
+      sacaMercaderia = !enEsperaPedida;
     }
     const { lineas, recargoPagos, totalCobrado, resumen } =
-      await calcularPagos(esFiado || tipo === 'cotizacion' || enEsperaPedida ? null : pagos, total, req.auth.businessId, t);
+      await calcularPagos(sinCargoFiado || esFiado || tipo === 'cotizacion' || enEsperaPedida ? null : pagos, total, req.auth.businessId, t);
 
     /*
      * El número de verdad se toma AL FINAL, justo antes del commit.
@@ -1761,8 +1770,9 @@ const editarSale = async (req, res, next) => {
 
     if (clientId) await clienteDelNegocio(clientId, req.auth.businessId, t);
 
+    const yaEnLaVenta = new Set((await SaleItem.findAll({ where: { saleId: sale.id }, attributes: ['productVariantId'], transaction: t })).map((i) => i.productVariantId));
     const calc = await armarVenta({
-      businessId: req.auth.businessId, locationId: sale.locationId, items, descuentoPct, descuentoMonto,
+      businessId: req.auth.businessId, locationId: sale.locationId, items, descuentoPct, descuentoMonto, yaEnLaVenta,
     }, t);
 
     const itemsViejos = await SaleItem.findAll({ where: { saleId: sale.id }, transaction: t });

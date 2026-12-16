@@ -113,40 +113,49 @@ async function rafaga(n, ip, headers = {}) {
     // Fiada al 100 %.
     const cli = await L.M.Client.create({ businessId: ctx.negocio.id, nombre: 'QA tanda3', apellido: 'Fiado', cuentaHabilitada: true, limiteCredito: 100000 });
     const f = await A.api('POST', '/api/sales', { tipo: 'venta', fecha: L.hoy(), condicionPago: 'cuenta_corriente', clientId: cli.id, items: [it(set.V1, 1)], descuentoPct: 100 });
-    chk('fiada al 100 %: 400 con el mensaje claro', [400, true], [f.status, /no se fía/.test(f.json?.message || '')]);
-    if (f.status !== 400) nota('cuerpo', f.txt);
+    chk('fiada al 100 %: 201, queda pagada sin cargo y como contado (no hay deuda)', [201, 'pagado', 'contado', 0], [f.status, f.json?.estado, f.json?.condicionPago, Number(f.json?.total)]);
+    if (f.status !== 201) nota('cuerpo', f.txt);
+    chk('y no le anota nada a la cuenta corriente del cliente', 0, await L.M.CreditMovement?.count?.({ where: { clientId: cli.id } }) ?? 0);
     await L.inv(ctx, set, 'tanda3-cero');
   }
 
   // ─────────────────────────────────────────────────────────────
-  secc('3. Variante dada de baja (y producto inactivo)');
+  secc('3. Variante dada de baja (y producto inactivo): no se agrega a una venta; la que ya estaba se puede cobrar');
   {
     const set = await L.mkSet(ctx, 'baja');
     const ini = await L.est3(set, ctx.L1);
-    await set.V1.update({ activo: false });
     const r = await A.api('POST', '/api/sales', L.cuerpoCobrar({ items: [it(set.V1, 1)], pagos: efec, total: 1000 }));
-    chk('POST con la variante dada de baja: 201', 201, r.status); if (r.status !== 201) nota('cuerpo', r.txt);
-    chk('avisa en avisosStock', true, (r.json?.avisosStock || []).some((a) => /dada de baja/.test(a)));
+    chk('venta con la variante vigente: 201', 201, r.status);
+    await set.V1.update({ activo: false });
+    const n = await A.api('POST', '/api/sales', L.cuerpoCobrar({ items: [it(set.V1, 1)], pagos: efec, total: 1000 }));
+    chk('venta nueva con la variante dada de baja: 409 VARIANTE_DE_BAJA', [409, 'VARIANTE_DE_BAJA'], [n.status, n.json?.codigo]);
+    chk('no se descontó nada de más', [[4, 0], [5, 0], [5, 0]], await L.est3(set, ctx.L1));
     // scan/lote la sigue devolviendo (retomar una espera la necesita) pero marcada.
     const lote = await A.api('POST', '/api/products/scan/lote', { ids: [set.V1.id, set.V2.id], locationId: ctx.L1.id });
     const fila = (id) => (lote.json?.data || []).find((x) => x.id === id);
     chk('scan/lote marca la dada de baja y no marca la vigente', [true, undefined], [fila(set.V1.id)?.dadaDeBaja, fila(set.V2.id)?.dadaDeBaja]);
-    chk('stock descontado, coherente', [[4, 0], [5, 0], [5, 0]], await L.est3(set, ctx.L1));
 
+    // La que ya estaba en la venta se puede seguir editando y cobrando (con aviso).
     const g = await L.retomar(A.api, r.json?.numero);
     const p = await A.api('PUT', `/api/sales/${r.json?.numero}`, L.cuerpoGuardar({ version: g.json.version, items: [it(set.V1, 2)], modo: 'cobrar', pagos: efec, total: 2000 }));
-    chk('PUT con la variante dada de baja: 200', 200, p.status); if (p.status !== 200) nota('cuerpo', p.txt);
-    chk('el PUT también avisa', true, (p.json?.avisosStock || []).some((a) => /dada de baja/.test(a)));
+    chk('PUT que conserva la prenda que ya tenía: 200 con aviso', [200, true], [p.status, (p.json?.avisosStock || []).some((a) => /dada de baja/.test(a))]);
+    if (p.status !== 200) nota('cuerpo', p.txt);
     chk('stock tras editar', [[3, 0], [5, 0], [5, 0]], await L.est3(set, ctx.L1));
+
+    // En una venta que no la tenía, agregarla se rechaza.
+    const r3 = await A.api('POST', '/api/sales', L.cuerpoCobrar({ items: [it(set.V2, 1)], pagos: efec, total: 500 }));
+    const g3 = await L.retomar(A.api, r3.json?.numero);
+    const p3 = await A.api('PUT', `/api/sales/${r3.json?.numero}`, L.cuerpoGuardar({ version: g3.json.version, items: [it(set.V1, 1)], modo: 'cobrar', pagos: efec, total: 1000 }));
+    chk('PUT que agrega la dada de baja: 409', [409, 'VARIANTE_DE_BAJA'], [p3.status, p3.json?.codigo]); if (p3.status !== 409) nota('cuerpo', p3.txt);
     const an = await A.api('POST', `/api/sales/${r.json?.numero}/anular`, { motivo: 'QA tanda 3' });
+    await A.api('POST', `/api/sales/${r3.json?.numero}/anular`, { motivo: 'QA tanda 3' });
     chk('anular: 200 y vuelve todo', [200, ini], [an.status, await L.est3(set, ctx.L1)]);
 
     // Producto inactivo, variante activa.
     await set.V1.update({ activo: true });
     await Product.update({ activo: false }, { where: { id: set.V1.productId } });
     const r2 = await A.api('POST', '/api/sales', L.cuerpoCobrar({ items: [it(set.V1, 1)], pagos: efec, total: 1000 }));
-    chk('producto inactivo: 201 con aviso', [201, true], [r2.status, (r2.json?.avisosStock || []).some((a) => /dada de baja/.test(a))]);
-    await A.api('POST', `/api/sales/${r2.json?.numero}/anular`, { motivo: 'QA tanda 3' });
+    chk('producto inactivo: 409 VARIANTE_DE_BAJA', [409, 'VARIANTE_DE_BAJA'], [r2.status, r2.json?.codigo]);
     await L.inv(ctx, set, 'tanda3-baja');
   }
 
