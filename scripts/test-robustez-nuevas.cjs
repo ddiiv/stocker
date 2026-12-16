@@ -166,10 +166,11 @@ const arFecha = (d) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Arg
   await fetch(`${base}/cash/abrir`, { method: 'POST', headers: h2, body: JSON.stringify({ montoInicial: 0 }) });
     fr = await fetch(`${base}/sales`, { method: 'POST', headers: h2, body: JSON.stringify({ tipo: 'venta', estado: 'pagado', items: [{ productVariantId: V.id, cantidad: 1 }], pagos: [{ paymentMethodId: efectivo.id, monto: 1000 }] }) });
     fj = await fr.json();
+    // El ticket se pide con el mismo reloj falso: la sesión se firmó con él, y con la hora real (días después) ya venció.
+    const lg = await fetch(`${base}/sales/${fj.numero}/ticket`, { headers: h2 }); fs.writeFileSync('/tmp/qapb-t2.pdf', Buffer.from(await lg.arrayBuffer()));
   } finally { global.Date = RealDate; }
   info('venta con reloj falso 02:30Z', [fr.status, fj.fecha, fj.createdAt]);
   chk('a las 23:30 AR (02:30Z) la fecha es el 2026-12-09', '2026-12-09', String(fj.fecha).slice(0, 10));
-  const lg = await fetch(`${base}/sales/${fj.numero}/ticket`, { headers: h2 }); fs.writeFileSync('/tmp/qapb-t2.pdf', Buffer.from(await lg.arrayBuffer()));
   const t2t = execFileSync('pdftotext', ['-layout', '/tmp/qapb-t2.pdf', '-']).toString(); info('ticket reloj falso', t2t.match(/Fecha:?\s*\S+[,\s]+\d\d:\d\d/)?.[0]);
   chk('ticket de venta de las 23:30 AR dice 23:30', true, /09\/12\/2026[,\s]+23:30/.test(t2t));
   server.close();

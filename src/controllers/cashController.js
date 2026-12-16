@@ -3,6 +3,7 @@ const { sendCashDiscrepancyAlert } = require('../services/emailService');
 const sequelize = require('../config/database');
 const caja = require('../services/cashService');
 const { log } = require('../utils/logger');
+const { inicioDelDiaArgentina, finDelDiaArgentina } = require('../utils/fechaFiscal');
 
 /*
  * Caja: turnos y movimientos.
@@ -285,8 +286,13 @@ const listarRetiros = async (req, res, next) => {
 
     if (desde || hasta) {
       where.fecha = {};
-      if (desde) where.fecha[Op.gte] = new Date(desde);
-      if (hasta) where.fecha[Op.lte] = new Date(`${hasta}T23:59:59`);
+      // Un filtro vacío ('desde=') es un filtro que falta, no una fecha inválida.
+      const d = desde ? inicioDelDiaArgentina(desde) : null;
+      const h = hasta ? finDelDiaArgentina(hasta) : null;
+      if ((desde && (!d || Number.isNaN(d.getTime()))) || (hasta && (!h || Number.isNaN(h.getTime())))) return res.status(400).json({ message: 'Las fechas van en formato AAAA-MM-DD.' });
+      // Los días son de Argentina, no del servidor (UTC).
+      if (d) where.fecha[Op.gte] = d;
+      if (h) where.fecha[Op.lte] = h;
     }
 
     const retiros = await CashMovement.findAll({

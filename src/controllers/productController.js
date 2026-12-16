@@ -12,6 +12,7 @@ const skuService = require('../services/skuService');
 const telaSrv = require('../services/telaService');
 const { generarEtiquetas, asignarCodigosInternos, ASIGNAN_CODIGO, TIPOS_CODIGO, digitoEan } = require('../services/labelService');
 const stockService = require('../services/stockService');
+const { isoArgentina, inicioDelDiaArgentina, finDelDiaArgentina } = require('../utils/fechaFiscal');
 const precioService = require('../services/precioService');
 const historial = require('../services/precioHistorialService');
 const { liberarCodigos } = require('../utils/codigoDeBaja');
@@ -809,8 +810,13 @@ const scanLote = async (req, res, next) => {
       const filas = await VariantStock.findAll({ where: { productVariantId: variantes.map((v) => v.id), locationId }, attributes: ['productVariantId', 'stock'] });
       for (const f of filas) enLocal.set(f.productVariantId, Number(f.stock) || 0);
     }
+    // Una prenda dada de baja NO se filtra: retomar una venta en espera que la lleva exige encontrarla (el POS aborta
+    // con "ya no existe") y el mostrador no frena. Se marca, y armarVenta avisa al cobrarla.
     res.json({
-      data: variantes.map((v) => filaDeEscaneo(v, locationId && !v.producto.esFeria ? (enLocal.get(v.id) || 0) : null)),
+      data: variantes.map((v) => ({
+        ...filaDeEscaneo(v, locationId && !v.producto.esFeria ? (enLocal.get(v.id) || 0) : null),
+        ...(v.activo === false || v.producto.activo === false ? { dadaDeBaja: true } : {}),
+      })),
     });
   } catch (error) { next(error); }
 };
@@ -1500,23 +1506,24 @@ const getStockMovements = async (req, res, next) => {
      * pierde el día entero: un movimiento de las 22:16 del 31 no entra en "este
      * mes". Por eso el extremo se estira al final del día.
      *
-     * Se arma con los componentes locales del servidor y no con `new Date(str)`
-     * a secas, porque una fecha sin hora se interpreta como UTC: en Argentina
-     * eso corre el corte tres horas y se cuela el día siguiente.
+     * Se arma con el día de Argentina (fechaFiscal) y no con `new Date(str)` a secas
+     * —una fecha sin hora se interpreta como UTC y corre el corte tres horas— ni con la
+     * hora local del servidor, que en Railway es UTC.
      */
     const limite = (valor, finDelDia) => {
       const soloFecha = /^\d{4}-\d{2}-\d{2}$/.test(valor);
       if (!soloFecha) return new Date(valor);
-      const [a, m, d] = valor.split('-').map(Number);
-      return finDelDia
-        ? new Date(a, m - 1, d, 23, 59, 59, 999)
-        : new Date(a, m - 1, d, 0, 0, 0, 0);
+      return finDelDia ? finDelDiaArgentina(valor) : inicioDelDiaArgentina(valor);
     };
 
     if (desde || hasta) {
+      // Un filtro vacío ('desde=') es un filtro que falta, no una fecha inválida.
+      const d = desde ? limite(desde, false) : null;
+      const h = hasta ? limite(hasta, true) : null;
+      if ((desde && (!d || Number.isNaN(d.getTime()))) || (hasta && (!h || Number.isNaN(h.getTime())))) return res.status(400).json({ message: 'Las fechas van en formato AAAA-MM-DD.' });
       where.fechaMovimiento = {};
-      if (desde) where.fechaMovimiento[Op.gte] = limite(desde, false);
-      if (hasta) where.fechaMovimiento[Op.lte] = limite(hasta, true);
+      if (d) where.fechaMovimiento[Op.gte] = d;
+      if (h) where.fechaMovimiento[Op.lte] = h;
     }
 
     // 'dueno' es su propia opción: el dueño no es un empleado y sus movimientos
@@ -2429,10 +2436,11 @@ const preciosHistorialDetalle = async (req, res, next) => {
 const getIngresosDelDia = async (req, res, next) => {
   try {
     const { fecha, locationId } = req.query;
-    const dia = /^\d{4}-\d{2}-\d{2}$/.test(fecha || '') ? fecha : new Date().toISOString().slice(0, 10);
-    const [a, m, d] = dia.split('-').map(Number);
-    const desde = new Date(a, m - 1, d, 0, 0, 0, 0);
-    const hasta = new Date(a, m - 1, d, 23, 59, 59, 999);
+    const dia = /^\d{4}-\d{2}-\d{2}$/.test(fecha || '') ? fecha : isoArgentina(new Date());
+    // El día es el de Argentina, no el del servidor (UTC).
+    const desde = inicioDelDiaArgentina(dia);
+    const hasta = finDelDiaArgentina(dia);
+    if (!desde || !hasta || Number.isNaN(desde.getTime()) || Number.isNaN(hasta.getTime())) return res.status(400).json({ message: 'La fecha va en formato AAAA-MM-DD.' });
 
     const where = {
       fechaMovimiento: { [Op.gte]: desde, [Op.lte]: hasta },

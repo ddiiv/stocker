@@ -8,6 +8,7 @@
 const { Op } = require('sequelize');
 const { Sale, SaleItem, BusinessLocation, ProductVariant, Product } = require('../models');
 const analytics = require('../services/analyticsService');
+const { isoArgentina } = require('../utils/fechaFiscal');
 
 // Filtro de fechas reutilizable. Sin parámetros, devuelve todo el historial.
 function rangoFechas(query) {
@@ -298,7 +299,6 @@ const products = async (req, res, next) => {
  */
 const panel = async (req, res, next) => {
   try {
-    const hoy = new Date();
     /*
      * Por defecto, los últimos 12 meses cerrados.
      *
@@ -306,10 +306,11 @@ const panel = async (req, res, next) => {
      * mismo mes del año pasado para saber si un enero flojo es un problema o
      * es enero.
      */
-    const hasta = String(req.query.hasta || hoy.toISOString().slice(0, 10));
-    const pordefecto = new Date(hoy);
-    pordefecto.setMonth(pordefecto.getMonth() - 12);
-    const desde = String(req.query.desde || pordefecto.toISOString().slice(0, 10));
+    // "Hoy" es el día de Argentina: de 21 a 24 hs el del servidor (UTC) ya es mañana.
+    const hasta = String(req.query.hasta || isoArgentina(new Date()));
+    const pordefecto = new Date(`${hasta}T12:00:00Z`);
+    pordefecto.setUTCMonth(pordefecto.getUTCMonth() - 12);
+    const desde = String(req.query.desde || (Number.isNaN(pordefecto.getTime()) ? '' : pordefecto.toISOString().slice(0, 10)));
 
     if (!/^\d{4}-\d{2}-\d{2}$/.test(desde) || !/^\d{4}-\d{2}-\d{2}$/.test(hasta)) {
       return res.status(400).json({ message: 'Las fechas van en formato AAAA-MM-DD.' });

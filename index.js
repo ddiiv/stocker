@@ -190,10 +190,10 @@ const { filtrarPeticion, filtrarCuerpo } = require('./src/middleware/hardening')
 // Las fotos de producto son públicas y van antes de las ráfagas, con su propio cupo (ver fotosPublicasLimiter).
 app.get('/api/fotos/*', fotosPublicasLimiter, require('./src/controllers/fotoController').servirFoto);
 
+// La cookie se lee antes de las ráfagas: el limitador cuenta por persona (sólo cabeceras, no cuerpos).
+app.use(cookieParser());
 app.use(burstLimiter);
 app.use(filtrarPeticion);
-
-app.use(cookieParser());
 /*
  * Cuerpo máximo: 1 MB.
  *

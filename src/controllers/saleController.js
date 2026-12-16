@@ -9,7 +9,7 @@ const { nextSaleNumber, crearConNumero, choqueDeClaveOperacion } = require('../s
 const { calcularPagos } = require('../services/paymentService');
 const { cargarVenta, registrarMovimiento, redondear } = require('../services/creditService');
 const {
-  descontarStockVenta, devolverStockVenta, reservarStockVenta, liberarReservaVenta, trabarVariantes, trabarVenta, requerimientos,
+  descontarStockVenta, devolverStockVenta, reservarStockVenta, liberarReservaVenta, trabarVariantes, trabarVenta, requerimientos, salidasDeVenta,
 } = require('../services/saleStockService');
 const { turnoAbierto } = require('../services/cashService');
 const { esAdministradorTotal } = require('../middleware/auth');
@@ -732,8 +732,14 @@ async function armarVenta({ businessId, locationId, items, descuentoPct = 0, des
 
   // Construir sale items
   const enrichedItems = [];
+  // Mostrador nunca frena: una prenda dada de baja que está en el mostrador se vende igual, y se avisa.
+  const avisos = [];
   for (const item of items) {
     const variant = porId.get(Number(item.productVariantId));
+    if (variant.activo === false || variant.producto.activo === false) {
+      avisos.push(`${variant.producto.titulo} (${variant.sku}) está dada de baja: la venta sale igual. Si la seguís vendiendo, volvé a cargarla.`);
+      log.info('venta', 'venta de una variante dada de baja', { variantId: variant.id, businessId });
+    }
 
     /*
      * Stock disponible.
@@ -851,9 +857,9 @@ async function armarVenta({ businessId, locationId, items, descuentoPct = 0, des
     ? (subtotal > 0 ? Math.round(descuento / subtotal * 100 * 100) / 100 : 0)
     : pct;
 
-  const total = subtotal - descuento;
+  const total = Math.round((subtotal - descuento) * 100) / 100; // sin restos de coma flotante (4e-17)
 
-  return { enrichedItems, subtotal, descuento, pctFinal, total, esMayorista };
+  return { enrichedItems, subtotal, descuento, pctFinal, total, esMayorista, avisos };
 }
 
 // POST /api/sales
@@ -1122,7 +1128,7 @@ const createSale = async (req, res, next) => {
       }
     }
 
-    const { enrichedItems, subtotal, descuento, pctFinal, total, esMayorista } = await armarVenta({
+    const { enrichedItems, subtotal, descuento, pctFinal, total, esMayorista, avisos: avisosBaja } = await armarVenta({
       businessId: req.auth.businessId, locationId, items, descuentoPct, descuentoMonto,
     }, t);
 
@@ -1136,6 +1142,9 @@ const createSale = async (req, res, next) => {
     // plata que todavía no entró.
     // Una cotización tampoco cobra: es un presupuesto. Si llegaran `pagos`
     // se guardarían líneas de cobro sobre plata que nadie entregó.
+    if (esFiado && tipo !== 'cotizacion' && total <= 0) {
+      throw Object.assign(new Error('Una venta sin cargo no se fía: cobrala, queda en $0.'), { status: 400 });
+    }
     const { lineas, recargoPagos, totalCobrado, resumen } =
       await calcularPagos(esFiado || tipo === 'cotizacion' || enEsperaPedida ? null : pagos, total, req.auth.businessId, t);
 
@@ -1308,7 +1317,7 @@ const createSale = async (req, res, next) => {
      */
     res.status(201).json({
       ...full.toJSON(),
-      ...(avisosStock.length ? { avisosStock } : {}),
+      ...(avisosStock.length || avisosBaja.length ? { avisosStock: [...avisosStock, ...avisosBaja] } : {}),
       ...(altas.length ? {
         altaStock: {
           codigo: 'STOCK_DADO_DE_ALTA',
@@ -1398,7 +1407,8 @@ const cobrarSale = async (req, res, next) => {
     // Lo que falta cobrar, que no siempre es el total: el cliente pudo haber
     // pagado una parte a cuenta desde su ficha.
     const aCobrar = redondear(Number(sale.saldoPendiente) || Number(sale.total));
-    if (aCobrar <= 0) throw Object.assign(new Error('Esta venta no tiene saldo pendiente.'), { status: 409 });
+    // Una venta sin cargo ($0) se cierra cobrándola sin líneas de pago; lo que no tiene saldo es una ya saldada.
+    if (aCobrar <= 0 && Number(sale.total) > 0) throw Object.assign(new Error('Esta venta no tiene saldo pendiente.'), { status: 409 });
 
     // Sin turno abierto no hay caja contra la cual rendir el efectivo.
     if (req.auth.employeeId && !turno) {
@@ -1611,7 +1621,7 @@ const anularSale = async (req, res, next) => {
     }
 
     // Lo apartado y lo que se va a devolver, trabado de una vez y por id (ver cobrarSale).
-    await trabarVenta(sale, sale.stockDescontado ? await SaleItem.findAll({ where: { saleId: sale.id }, transaction: t }) : [], t);
+    await trabarVenta(sale, sale.stockDescontado ? await SaleItem.findAll({ where: { saleId: sale.id }, transaction: t }) : [], t, { devolver: true });
 
     // Si estaba en espera, lo apartado vuelve a estar vendible.
     const libero = await liberarReservaVenta(sale, t);
@@ -1765,7 +1775,7 @@ const editarSale = async (req, res, next) => {
      * dos cajas con las mismas prendas se esperarían en cruz.
      */
     const ids = new Set(Object.keys(sale.reservaStock ? JSON.parse(sale.reservaStock) : {}).map(Number));
-    if (sale.stockDescontado) for (const id of (await requerimientos(itemsViejos, t)).keys()) ids.add(id);
+    if (sale.stockDescontado) for (const x of await salidasDeVenta(itemsViejos, t)) ids.add(x.variantId);
     if (quedaCobrada || quedaEnEspera || yaSalio) for (const id of (await requerimientos(calc.enrichedItems, t)).keys()) ids.add(id);
     await trabarVariantes([...ids], t);
 
@@ -1822,7 +1832,7 @@ const editarSale = async (req, res, next) => {
     const full = await detalleDeVenta({ id: sale.id }, req.auth);
     res.json({
       ...full,
-      ...(avisosStock.length ? { avisosStock } : {}),
+      ...(avisosStock.length || calc.avisos.length ? { avisosStock: [...avisosStock, ...calc.avisos] } : {}),
       ...(altas?.length ? {
         altaStock: {
           codigo: 'STOCK_DADO_DE_ALTA',

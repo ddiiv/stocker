@@ -628,6 +628,7 @@ const INDICES = [
     ['product_variants', 'idx_variants_product', ['productId']],
     ['stock_movements', 'idx_sm_variant', ['productVariantId']],
     ['stock_movements', 'idx_sm_employee', ['employeeId']],
+    ['stock_movements', 'idx_sm_saleitem', ['saleItemId']], // devolver una venta lee sus egresos por ítem
     ['stock_movements', 'idx_sm_fecha', ['fechaMovimiento']],
     ['sales', 'idx_sales_biz', ['businessId']],
     ['sales', 'idx_sales_client', ['clientId']],

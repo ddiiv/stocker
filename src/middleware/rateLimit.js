@@ -10,6 +10,8 @@
  */
 const rateLimit = require('express-rate-limit');
 const { ipKeyGenerator } = require('express-rate-limit');
+const { verifyToken } = require('../utils/jwt');
+const { extractToken } = require('./auth');
 
 const respuesta = (mensaje) => (req, res) => {
   res.status(429).json({ message: mensaje });
@@ -153,15 +155,44 @@ const registerLimiter = rateLimit({
   handler: respuesta('Demasiadas cuentas creadas desde esta conexión. Probá más tarde.'),
 });
 
+/*
+ * La clave de los limitadores generales (minuto y ráfaga): la PERSONA si trae una sesión firmada, la IP si no.
+ *
+ * Por IP sola, las cajas de un local (una sola IP pública) comparten cupo: cuatro cajeros escaneando
+ * pasaban los 600 por minuto y recibían 429 en pleno cobro. Corre antes de requireAuth, así que sólo mira
+ * la firma (no la sesión): un token falso, vencido o el `state` del OAuth de ML cae a la IP, como antes.
+ * La clave de la persona no lleva IP a propósito: rotar IPs con la misma sesión no multiplica el cupo.
+ * El techo por IP (techoPorIp) cubre el otro lado: muchas sesiones desde una conexión.
+ */
+function claveDeTrafico(req) {
+  if (req.claveTrafico) return req.claveTrafico;
+  let clave = null;
+  try {
+    const token = extractToken(req);
+    const a = token ? verifyToken(token) : null;
+    if ((a?.type === 'business' || a?.type === 'employee') && a.businessId && a.sid) {
+      clave = a.type === 'employee' && a.employeeId
+        ? `negocio:${a.businessId}|empleado:${a.employeeId}`
+        : `negocio:${a.businessId}|dueno`;
+    }
+  } catch { /* token inválido o vencido: cuenta como anónimo */ }
+  req.claveTrafico = clave || ipKeyGenerator(req.ip);
+  return req.claveTrafico;
+}
+
 // Red de contención general sobre /api. Holgado a propósito: el punto de venta
 // con lector de barras dispara muchas peticiones seguidas y no queremos
 // cortarle una jornada de trabajo.
+// El mostrador nunca frena: una caja que escanea sin parar a ~11/s pasaba los 600 y le cortaban el cobro.
+// Con sesión el tope es de la persona (1500 por minuto, ~25/s) y las ventas y la caja no cuentan; sin sesión, 600 por IP.
+// Lo que se salta no queda sin freno: el limitador de ráfagas (60 cada 2 s por persona, 300 por IP) sigue corriendo.
 const apiLimiter = rateLimit({
   windowMs: 60 * 1000,
-  limit: 600,
+  limit: (req) => (claveDeTrafico(req).startsWith('negocio:') ? 1500 : 600),
+  skip: (req) => claveDeTrafico(req).startsWith('negocio:') && /^\/(sales|cash)(\/|$)/.test(req.path),
   standardHeaders: 'draft-7',
   legacyHeaders: false,
-  keyGenerator: (req) => ipKeyGenerator(req.ip),
+  keyGenerator: claveDeTrafico,
   handler: respuesta('Demasiadas peticiones. Bajá el ritmo un momento.'),
 });
 
@@ -177,14 +208,26 @@ const apiLimiter = rateLimit({
  * segundos, mientras el cajero escaneando —que llega a diez o quince por
  * segundo en el peor caso— queda muy por debajo.
  */
-const burstLimiter = rateLimit({
+const burstPorPersona = rateLimit({
   windowMs: 2 * 1000,
   limit: 60,
+  standardHeaders: false,
+  legacyHeaders: false,
+  keyGenerator: claveDeTrafico,
+  handler: respuesta('Detectamos una ráfaga de pedidos desde tu conexión y la frenamos unos segundos.'),
+});
+
+// Techo por IP, sólo por IP: sin él, un dueño con N empleados detrás de una IP tendría N cupos de 60.
+// Va 5 veces por encima del cupo por persona: cuatro o cinco cajas escaneando a la vez no lo rozan.
+const techoPorIp = rateLimit({
+  windowMs: 2 * 1000,
+  limit: 300,
   standardHeaders: false,
   legacyHeaders: false,
   keyGenerator: (req) => ipKeyGenerator(req.ip),
   handler: respuesta('Detectamos una ráfaga de pedidos desde tu conexión y la frenamos unos segundos.'),
 });
+const burstLimiter = [burstPorPersona, techoPorIp];
 
 /*
  * Superficie pública sin sesión: login, registro, recuperación, webhooks y el

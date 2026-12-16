@@ -184,6 +184,7 @@ const createInvoice = async (req, res, next) => {
     });
     if (!sale)             throw Object.assign(new Error('Venta no encontrada.'), { status: 404 });
     if (sale.estado !== 'pagado') throw Object.assign(new Error('Solo se puede facturar una venta ya cobrada.'), { status: 400 });
+    if (Number(sale.total) <= 0) throw Object.assign(new Error('Una venta sin cargo no se factura.'), { status: 400 });
 
     const existingInvoice = await Invoice.findOne({
       where: { saleId, businessId: req.auth.businessId },

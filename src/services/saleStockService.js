@@ -1,5 +1,5 @@
 const { Op, literal } = require('sequelize');
-const { SaleItem, ProductVariant, Product, Sale, PedidoPlataforma, PedidoPlataformaItem } = require('../models');
+const { SaleItem, ProductVariant, Product, Sale, StockMovement, PedidoPlataforma, PedidoPlataformaItem } = require('../models');
 const { partesDeItem } = require('../utils/repartoItem');
 const stockService = require('./stockService');
 const packService = require('./packService');
@@ -157,6 +157,42 @@ async function requerimientos(items, t, { trabar = false } = {}) {
 }
 
 /*
+ * Lo que salió de verdad: los egresos del libro de estos ítems.
+ *
+ * Expandir el pack con su composición de HOY devuelve lo que no salió si después lo redefinieron
+ * (y revienta con PACK_SIN_COMPONENTES si lo vaciaron). Cada egreso de venta guarda su ítem, la variante
+ * real y la cantidad; la edición borra y recrea los ítems, así que los de los ítems vigentes son la salida
+ * vigente. Las ventas sin libro (viejas) se expanden como siempre.
+ *
+ * @returns {Promise<Array<{variantId, cantidad, item, packSku}>>}
+ */
+async function salidasDeVenta(items, t) {
+  const ids = items.map((i) => i.id).filter(Boolean);
+  const movs = [];
+  for (const tramo of stockService.tramos(ids)) {
+    movs.push(...await StockMovement.findAll({
+      where: { saleItemId: tramo, tipo: 'egreso' }, attributes: ['productVariantId', 'cantidad', 'saleItemId'], raw: true, transaction: t,
+    }));
+  }
+  const porItem = new Map(items.map((i) => [i.id, i]));
+  const salidas = movs.map((m) => {
+    const item = porItem.get(m.saleItemId);
+    return {
+      variantId: m.productVariantId, cantidad: Number(m.cantidad), item,
+      packSku: m.productVariantId !== item.productVariantId ? item.sku : null,
+    };
+  });
+  const conLibro = new Set(movs.map((m) => m.saleItemId));
+  const sinLibro = items.filter((i) => !conLibro.has(i.id));
+  if (sinLibro.length) {
+    for (const f of (await requerimientos(sinLibro, t)).values()) {
+      for (const o of f.origenes) salidas.push({ variantId: f.variant.id, cantidad: o.cantidad, item: o.item, packSku: o.pack?.sku || null });
+    }
+  }
+  return salidas;
+}
+
+/*
  * Las variantes, en orden de id y (si se pide) trabadas.
  *
  * NO KEY UPDATE y no UPDATE: el ítem de la venta ya tomó KEY SHARE sobre la variante
@@ -192,11 +228,13 @@ async function trabarVariantes(ids, t, trabar = true) {
  * Soltar la reserva primero (que sólo traba la foto) y trabar el resto después
  * cruza el orden con otra caja que vende las mismas prendas: 40P01.
  */
-async function trabarVenta(sale, items, t) {
+async function trabarVenta(sale, items, t, { devolver = false } = {}) {
   let foto = {};
   try { foto = JSON.parse(sale.reservaStock || '{}') || {}; } catch { /* foto ilegible: como liberarReservaVenta */ }
   const ids = new Set(Object.keys(foto).map(Number));
-  for (const id of (await requerimientos(items, t)).keys()) ids.add(id);
+  // Al devolver, el conjunto es el que salió de verdad (ver salidasDeVenta), no el del pack de hoy.
+  if (devolver) for (const x of await salidasDeVenta(items, t)) ids.add(x.variantId);
+  else for (const id of (await requerimientos(items, t)).keys()) ids.add(id);
   await trabarVariantes([...ids], t);
 }
 
@@ -630,28 +668,23 @@ async function devolverStockVenta(sale, t, { employeeId = null, motivo = null } 
   const local = sale.locationId || await stockService.localPorDefecto(sale.businessId, t);
 
   /*
-   * Se devuelve lo mismo que salió, expandido igual.
+   * Se devuelve lo que salió de verdad, leído del libro (salidasDeVenta).
    *
    * Anular la venta de un pack tiene que devolver las tres remeras al estante,
-   * no un pack: es la mercadería que el cliente trae de vuelta. Usar la misma
-   * función que el egreso es lo que garantiza que entre exactamente lo que
-   * salió, aunque después alguien cambie cómo se expande.
+   * no un pack: es la mercadería que el cliente trae de vuelta. Y si después de
+   * vender redefinieron el pack, vuelven las que salieron, no las de la composición nueva.
    */
+  const salidas = await salidasDeVenta(items, t);
   // Trabadas en orden de id: sin esto, anular mientras otra caja vende las mismas prendas se cruza (40P01).
-  const requerido = await requerimientos(items, t, { trabar: true });
+  const porId = await trabarVariantes(salidas.map((x) => x.variantId), t);
 
-  const entradas = [];
-  for (const fila of requerido.values()) {
-    for (const o of fila.origenes) {
-      entradas.push({
-        variantId: fila.variant.id,
-        delta: o.cantidad,
-        saleItemId: o.item.id,
-        motivo: (motivo || `Anulación venta ${sale.numero}`)
-          + (o.pack ? ` · pack ${o.pack.sku}` : ''),
-      });
-    }
-  }
+  // Una variante que ya no existe no se puede reponer (clave foránea): se saltea.
+  const entradas = salidas.filter((x) => porId.has(x.variantId)).map((x) => ({
+    variantId: x.variantId,
+    delta: x.cantidad,
+    saleItemId: x.item.id,
+    motivo: (motivo || `Anulación venta ${sale.numero}`) + (x.packSku ? ` · pack ${x.packSku}` : ''),
+  }));
   await stockService.moverLote({
     businessId: sale.businessId, locationId: local, tipo: 'ingreso', employeeId,
     lineas: entradas, transaction: t,
@@ -712,5 +745,5 @@ async function nombreDeLocal(locationId, t) {
 module.exports = {
   quienesApartan,
   descontarStockVenta, devolverStockVenta, reservarStockVenta, liberarReservaVenta,
-  trabarVariantes, trabarVenta, requerimientos, MINIMO,
+  trabarVariantes, trabarVenta, requerimientos, salidasDeVenta, MINIMO,
 };

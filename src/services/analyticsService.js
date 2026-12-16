@@ -19,6 +19,7 @@
  */
 
 const sequelize = require('../config/database');
+const { isoArgentina } = require('../utils/fechaFiscal');
 
 const esPg = () => sequelize.getDialect() === 'postgres';
 
@@ -425,7 +426,7 @@ function compararInteranual(serie, serieExtendida) {
    * Es el error más fácil de cometer leyendo un panel, así que el dato viaja
    * marcado y la pantalla lo aclara en vez de mostrar un -40% inventado.
    */
-  const mesActual = new Date().toISOString().slice(0, 7);
+  const mesActual = isoArgentina(new Date()).slice(0, 7);
 
   return serie.map((m) => {
     const [a, mm] = m.mes.split('-');
@@ -506,7 +507,7 @@ async function panel({ businessId, desde, hasta, limite = 8 }) {
    * Si el rango llega hasta hoy, el último mes está incompleto y la
    * comparación contra un período cerrado se lee peor de lo que es.
    */
-  const hoyIso = new Date().toISOString().slice(0, 10);
+  const hoyIso = isoArgentina(new Date());
 
   return {
     periodo: { desde, hasta, dias, incluyeMesEnCurso: hasta >= hoyIso.slice(0, 7) + '-01' && desde <= hoyIso },

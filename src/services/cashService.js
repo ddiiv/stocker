@@ -1,5 +1,7 @@
 const { Op } = require('sequelize');
-const { CashShift, CashMovement, Sale, SalePayment } = require('../models');
+const { CashShift, CashMovement, Sale, SalePayment, Employee } = require('../models');
+const sequelize = require('../config/database');
+const stockService = require('./stockService');
 
 /*
  * Arqueo de caja.
@@ -151,30 +153,42 @@ async function estadoDeTurno(turno, transaction = null) {
   };
 }
 
-/** Abre un turno. Falla si el empleado ya tiene uno sin cerrar. */
+/**
+ * Abre un turno. Falla si el empleado ya tiene uno sin cerrar.
+ *
+ * Con la fila del empleado trabada: dos aperturas a la vez (doble clic, dos pestañas) leían las dos
+ * "sin turno" y creaban dos. La segunda espera, ve el turno de la primera y recibe el 409 de siempre.
+ * NO KEY UPDATE y no UPDATE: no choca con el KEY SHARE de las ventas que referencian al empleado.
+ */
 async function abrirTurno({ employeeId, businessId, locationId, montoInicial }) {
-  const abierto = await turnoAbierto(employeeId, businessId);
-  if (abierto) {
-    // El turno pendiente viaja en el error para que la pantalla pueda ofrecer
-    // cerrarlo en el momento, en vez de dejar al empleado sin salida.
-    const err = new ErrorCaja(
-      `Quedó un turno abierto desde el ${new Date(abierto.abiertoEn).toLocaleString('es-AR')}. Cerralo para poder abrir uno nuevo.`,
-      409
-    );
-    err.detalles = { turnoPendiente: abierto };
-    throw err;
-  }
-
   const monto = redondear(montoInicial);
-  if (!Number.isFinite(monto) || monto < 0) {
-    throw new ErrorCaja('El monto inicial no puede ser negativo.');
-  }
+  return sequelize.transaction(async (t) => {
+    await Employee.findOne({
+      where: { id: employeeId, businessId }, attributes: ['id'],
+      transaction: t, ...stockService.conLock(t, t.LOCK.NO_KEY_UPDATE),
+    });
+    const abierto = await turnoAbierto(employeeId, businessId, t);
+    if (abierto) {
+      // El turno pendiente viaja en el error para que la pantalla pueda ofrecer
+      // cerrarlo en el momento, en vez de dejar al empleado sin salida.
+      const err = new ErrorCaja(
+        `Quedó un turno abierto desde el ${new Date(abierto.abiertoEn).toLocaleString('es-AR')}. Cerralo para poder abrir uno nuevo.`,
+        409
+      );
+      err.detalles = { turnoPendiente: abierto };
+      throw err;
+    }
 
-  return CashShift.create({
-    businessId, employeeId, locationId: locationId || null,
-    montoInicial: monto,
-    abiertoEn: new Date(),
-    estado: 'abierto',
+    if (!Number.isFinite(monto) || monto < 0) {
+      throw new ErrorCaja('El monto inicial no puede ser negativo.');
+    }
+
+    return CashShift.create({
+      businessId, employeeId, locationId: locationId || null,
+      montoInicial: monto,
+      abiertoEn: new Date(),
+      estado: 'abierto',
+    }, { transaction: t });
   });
 }
 

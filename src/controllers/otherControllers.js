@@ -9,6 +9,7 @@ const { TIPOS, NOMBRES } = require('../config/lugares');
 const { ilikeOperator, citar } = require('../utils/sqlHelpers');
 const sequelize = require('../config/database');
 const { mesDe } = require('../services/analyticsService');
+const { isoArgentina } = require('../utils/fechaFiscal');
 
 /*
  * Toma del body sólo los campos permitidos.
@@ -541,11 +542,10 @@ const deleteClient = async (req, res, next) => {
 const getDashboard = async (req, res, next) => {
   try {
     const rangeDays = Math.min(parseInt(req.query.rangeDays, 10) || 30, 365);
-    const cutoff    = new Date();
-    cutoff.setDate(cutoff.getDate() - rangeDays);
     const businessId = req.auth.businessId;
 
-    const desde = cutoff.toISOString().slice(0, 10);
+    // Argentina no tiene horario de verano: restar días enteros alcanza.
+    const desde = isoArgentina(new Date(Date.now() - rangeDays * 86400000));
     const q = (sql) => sequelize.query(sql, { replacements: { businessId, desde }, type: sequelize.QueryTypes.SELECT });
     const mes = mesDe('s.fecha');
 

@@ -61,6 +61,12 @@ async function calcularPagos(pagos, totalVenta, businessId, transaction = null) 
     return { lineas: [], recargoPagos: 0, totalCobrado: total, resumen: null };
   }
 
+  // Descuento del 100 %: no hay nada que cobrar. El POS manda una línea con monto 0, que acá se absorbe; uno mayor a 0 es un error.
+  if (total === 0) {
+    if (pagos.some((p) => redondear(p?.monto) > 0)) throw new ErrorPagos('La venta quedó sin cargo ($0): no hay nada que cobrar.');
+    return { lineas: [], recargoPagos: 0, totalCobrado: 0, resumen: 'Sin cargo' };
+  }
+
   // Se traen todos los métodos del negocio de una sola vez: así se valida la
   // pertenencia sin una consulta por línea.
   // Con la transacción de la venta: una segunda conexión del pool, con 10 cajas a la vez, las deja esperándose entre sí.
