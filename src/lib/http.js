@@ -21,6 +21,10 @@ export const http = axios.create({
 let onForbidden = null;
 export function registerForbiddenHandler(handler) { onForbidden = handler; }
 
+// Lo mismo para el 403 de alcance de un revendedor: lo registra AuthProvider para volver a pedir /auth/me.
+let onAlcance = null;
+export function registerAlcanceHandler(handler) { onAlcance = handler; }
+
 http.interceptors.response.use(
   (r) => r,
   (err) => {
@@ -62,6 +66,8 @@ http.interceptors.response.use(
       && /no son de tu cuenta/.test(err.response?.data?.message || "");
     // Cobrar o anular una venta de otro local también es 403, pero con su propio motivo en pantalla: no es un permiso que falte.
     const ventaAjena = err.response?.data?.codigo === "VENTA_NO_EDITABLE";
+    // Al revendedor le cambiaron las cuentas (o el alcance) con la sesión abierta: la sesión guardada quedó vieja.
+    if (status === 403 && onAlcance && /sólo puede operar sus cuentas/.test(err.response?.data?.message || "")) onAlcance();
     if (status === 403 && onForbidden && !idAjeno && !ventaAjena && err.response?.data?.codigo !== "EMPLEADO_SUSPENDIDO_PLAN") {
       const msg = err.response?.data?.message || "";
       // Parseamos "Sin permiso de <level> en <modulo>." para mostrar el modal correcto

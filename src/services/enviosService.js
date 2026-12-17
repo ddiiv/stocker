@@ -68,24 +68,36 @@ export async function abrirPdfJornada(filtros = {}) {
  *
  * @param {string[]} envioIds  números de envío de ML.
  * @param {number} [cuentaId]  la cuenta de la que son esos envíos.
+ * @returns {Promise<{abierta: boolean, etiquetas: number|null}>}  `abierta` es false si el navegador bloqueó la
+ *   ventana; `etiquetas` es cuántas trae el PDF (el servidor deja afuera las que no son de la cuenta), o null si no lo dijo.
  */
 export async function abrirEtiquetas(envioIds, cuentaId) {
-  let data;
+  // La ventana se abre ANTES del await: pasados unos segundos el navegador ya no la cuenta como salida de un clic
+  // y bloquea el popup (un PDF de ML puede tardar bastante más).
+  const ventana = window.open("", "_blank");
+  if (!ventana) return { abierta: false, etiquetas: null };
+  ventana.opener = null;
+  ventana.document.title = "Etiquetas";
+  ventana.document.body.textContent = "Trayendo las etiquetas…";
+  let respuesta;
   try {
-    ({ data } = await http.get("/envios/etiquetas", {
+    respuesta = await http.get("/envios/etiquetas", {
       params: { envioIds: envioIds.join(","), ...(cuentaId ? { cuentaId } : {}) },
       responseType: "blob",
-    }));
+    });
   } catch (e) {
+    ventana.close();
     // Pedido como blob, hasta el error JSON llega como blob: se lo lee para que `response.data` sea el de siempre.
     if (e.response?.data instanceof Blob) {
       try { e.response.data = JSON.parse(await e.response.data.text()); } catch { /* no era JSON */ }
     }
     throw e;
   }
-  const url = URL.createObjectURL(data);
-  window.open(url, "_blank", "noopener");
+  const url = URL.createObjectURL(respuesta.data);
+  ventana.location.href = url;
   setTimeout(() => URL.revokeObjectURL(url), 60000);
+  const n = Number(respuesta.headers?.["x-etiquetas"]);
+  return { abierta: true, etiquetas: Number.isFinite(n) && n > 0 ? n : null };
 }
 
 /**

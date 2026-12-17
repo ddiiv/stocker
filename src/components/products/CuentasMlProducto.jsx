@@ -39,8 +39,10 @@ export default function CuentasMlProducto({ productId }) {
   if (!d || d.cuentas.length < 2) return null;
 
   const actuales = new Set(d.porDefecto ? d.efectivas : d.asignadas);
-  const cambio = elegidas.size !== actuales.size || [...elegidas].some((id) => !actuales.has(id));
-  const quita = [...actuales].some((id) => !elegidas.has(id));
+  // Ninguna tildada = "sin asignación" (sólo la principal, como antes de elegir): si ya estaba así no hay cambio.
+  const sinAsignar = elegidas.size === 0;
+  const cambio = sinAsignar ? !d.porDefecto : elegidas.size !== actuales.size || [...elegidas].some((id) => !actuales.has(id));
+  const quita = sinAsignar ? !d.porDefecto : [...actuales].some((id) => !elegidas.has(id));
 
   function alternar(id) {
     setGuardado(false); setError("");
@@ -52,8 +54,9 @@ export default function CuentasMlProducto({ productId }) {
   }
 
   async function guardar() {
-    if (!elegidas.size) { setError("Elegí al menos una cuenta."); return; }
-    if (quita && !confirm("Las cuentas que saques dejan de publicar este producto: lo que tiene publicado en ellas queda en 0 (pausado). ¿Continuar?")) return;
+    if (quita && !confirm(sinAsignar
+      ? "Sin cuentas elegidas el producto se publica sólo en la principal: lo que tiene publicado en las demás queda en 0 (pausado). ¿Continuar?"
+      : "Las cuentas que saques dejan de publicar este producto: lo que tiene publicado en ellas queda en 0 (pausado). ¿Continuar?")) return;
     setGuardando(true); setError(""); setAvisos([]); setGuardado(false);
     try {
       const r = await setCuentasDeProductoMl(productId, [...elegidas]);
@@ -73,7 +76,7 @@ export default function CuentasMlProducto({ productId }) {
         Hasta {d.maximo}.{" "}
         {d.porDefecto
           ? "Todavía no elegiste ninguna: se publica sólo en la principal."
-          : "Lo que sacás de una cuenta queda en 0 (pausado) ahí."}
+          : "Lo que sacás de una cuenta queda en 0 (pausado) ahí. Sin ninguna tildada vuelve a la principal."}
       </p>
       <div className="mt-3 flex flex-wrap gap-2">
         {d.cuentas.map((c) => {
@@ -82,7 +85,7 @@ export default function CuentasMlProducto({ productId }) {
           return (
             <label
               key={c.id}
-              className={`flex items-center gap-2 rounded-md border px-3 py-1.5 text-sm ${
+              className={`flex min-h-11 min-w-0 max-w-full items-center gap-2 rounded-md sm:min-h-0 border px-3 py-1.5 text-sm ${
                 activa ? "border-teal-400 bg-teal-50 text-teal-600" : "border-line bg-paper-50 text-ink-600"
               } ${puedeEditar && !bloqueada ? "cursor-pointer" : "opacity-60"}`}
             >
@@ -92,7 +95,7 @@ export default function CuentasMlProducto({ productId }) {
                 disabled={!puedeEditar || guardando || bloqueada}
                 onChange={() => alternar(c.id)}
               />
-              <span className="break-words">
+              <span className="min-w-0 break-all">
                 {c.nombre}
                 {c.principal && <span className="ml-1 text-xs text-ink-500">(principal)</span>}
                 {c.tipo === "revendedor" && <span className="ml-1 text-xs text-ink-500">· revendedor</span>}

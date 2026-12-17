@@ -15,14 +15,17 @@ export const GANANCIA_TOPE_FABRICA = 15000;
  */
 export function netoRevendedor(mayorista, pct, tope) {
   const m = Number(mayorista) || 0;
-  const p = pct === "" || pct == null ? GANANCIA_PCT_FABRICA : Number(pct);
-  const t = tope === "" || tope == null ? GANANCIA_TOPE_FABRICA : Number(tope);
+  // Vacío o a medio tipear ("." suelto) = el de fábrica.
+  const p = pct === "" || pct == null || Number.isNaN(Number(pct)) ? GANANCIA_PCT_FABRICA : Number(pct);
+  const t = tope === "" || tope == null || Number.isNaN(Number(tope)) ? GANANCIA_TOPE_FABRICA : Number(tope);
   return m + Math.min((m * p) / 100, t);
 }
 
 // Celda de CSV: entre comillas si trae separador, comilla o salto de línea. Los números con coma decimal (Excel es-AR).
+// Un texto que empieza con = + - @ (o tab/CR) Excel lo ejecuta como fórmula: los títulos y SKU vienen de ML, se les antepone '.
 const celda = (v) => {
-  const t = typeof v === "number" ? String(v).replace(".", ",") : String(v ?? "");
+  let t = typeof v === "number" ? String(v).replace(".", ",") : String(v ?? "");
+  if (typeof v !== "number" && /^[=+\-@\t\r]/.test(t)) t = `'${t}`;
   return /[;"\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
 };
 

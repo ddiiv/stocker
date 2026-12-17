@@ -533,6 +533,7 @@ function Producto({ p, fuente, aj, ajustar, validacion, hayModelo, armarPrevia, 
 }
 
 function Variante({ v, r, skuAgrupador }) {
+  const { esRevendedor } = useAuth();
   return (
     <li className="py-1.5 text-xs">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -547,7 +548,7 @@ function Variante({ v, r, skuAgrupador }) {
         )}
         {v.publicable && !r && <span className="text-teal-700">{v.stock > 0 ? "Lista" : "Lista: sin stock, queda pausada hasta que entre mercadería"}</span>}
         <Problemas lista={v.problemas} />
-        {v.problemas.some((x) => x.codigo === "FALTA_GTIN") && <Link className="text-brick-600 underline" to={`/stock/${encodeURIComponent(skuAgrupador)}`}>Cargalo en Stocker</Link>}
+        {!esRevendedor && v.problemas.some((x) => x.codigo === "FALTA_GTIN") && <Link className="text-brick-600 underline" to={`/stock/${encodeURIComponent(skuAgrupador)}`}>Cargalo en Stocker</Link>}
         {r?.ok && <span className="text-teal-700">Prueba OK</span>}
       </div>
       {r && !r.ok && <p className="mt-1 break-words text-brick-600">{(r.errores || []).join(" · ")}</p>}

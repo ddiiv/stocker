@@ -43,7 +43,7 @@ function StockDisponibleContenido() {
       <form className="mb-4 flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); setFiltro({ buscar: texto.trim(), pagina: 1 }); }}>
         <input className="input !w-full sm:!w-72" placeholder="Buscar por SKU, producto, color o talle…" aria-label="Buscar en el stock"
           value={texto} onChange={(e) => setTexto(e.target.value)} />
-        <button className="btn-ghost" disabled={cargando}><Search size={15} /> Buscar</button>
+        <button className="btn-ghost min-h-11 sm:min-h-0" disabled={cargando}><Search size={15} /> Buscar</button>
       </form>
 
       <Alerta>{error}</Alerta>
@@ -87,9 +87,9 @@ function StockDisponibleContenido() {
 
       {datos && datos.total > 0 && (
         <div className="mt-4 flex flex-wrap items-center justify-center gap-3 text-sm text-ink-700">
-          <button type="button" className="btn-ghost" disabled={cargando || datos.pagina <= 1} onClick={() => setFiltro((f) => ({ ...f, pagina: datos.pagina - 1 }))}>Anterior</button>
+          <button type="button" className="btn-ghost min-h-11 sm:min-h-0" disabled={cargando || datos.pagina <= 1} onClick={() => setFiltro((f) => ({ ...f, pagina: datos.pagina - 1 }))}>Anterior</button>
           <span>Página {datos.pagina} de {paginas} · {datos.total} variante(s)</span>
-          <button type="button" className="btn-ghost" disabled={cargando || datos.pagina >= paginas} onClick={() => setFiltro((f) => ({ ...f, pagina: datos.pagina + 1 }))}>Siguiente</button>
+          <button type="button" className="btn-ghost min-h-11 sm:min-h-0" disabled={cargando || datos.pagina >= paginas} onClick={() => setFiltro((f) => ({ ...f, pagina: datos.pagina + 1 }))}>Siguiente</button>
         </div>
       )}
     </div>

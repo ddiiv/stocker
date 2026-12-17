@@ -12,6 +12,8 @@ import { $ } from "./comun";
 
 const cuando = (f) => (f ? haceCuanto(f) : "nunca");
 const msg = (e, base) => e.response?.data?.message || base;
+// Lo que se tipea en un campo decimal: la coma vale como punto y sólo queda un número (sin letras ni un segundo punto).
+const decimal = (v) => v.replace(",", ".").match(/^\d*\.?\d*/)[0];
 
 /*
  * Las cuentas de Mercado Libre del negocio: estado de cada una y lo que se
@@ -47,7 +49,8 @@ export default function CuentasMl({ cuentas, maximo, resaltada, onCuentas, onRec
     const otras = cuentas.length > 1;
     if (!confirm(
       `¿Desconectar "${c.nombre}"? Vas a tener que autorizarla de nuevo para sincronizar.`
-      + (otras ? "\n\nSe borran sus vínculos manuales y sus guías de talles; los pedidos quedan." : ""),
+      + (otras ? "\n\nSe borran sus vínculos manuales y sus guías de talles; los pedidos quedan." : "")
+      + (c.tipo === "revendedor" ? "\n\nAntes exportá la liquidación: después no se puede pedir." : ""),
     )) return;
     setOcupada(c.id); onError(""); onAviso("");
     try {
@@ -85,7 +88,7 @@ export default function CuentasMl({ cuentas, maximo, resaltada, onCuentas, onRec
             <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
               <div className="min-w-0 flex-1">
                 <p className="flex flex-wrap items-center gap-1.5 text-sm font-semibold text-ink-950">
-                  <span className="break-words">{c.nombre}</span>
+                  <span className="min-w-0 break-all">{c.nombre}</span>
                   {c.principal && <span className="badge badge-ok">Principal</span>}
                   <span className="badge bg-paper-200 text-ink-700">{c.tipo === "revendedor" ? "Revendedor" : "Propia"}</span>
                   {!c.conectado
@@ -96,7 +99,7 @@ export default function CuentasMl({ cuentas, maximo, resaltada, onCuentas, onRec
                   {!c.syncActiva && <span className="badge badge-low">Stock en pausa</span>}
                   {!c.activa && <span className="badge badge-out">Inactiva</span>}
                 </p>
-                <p className="mt-0.5 break-words text-xs text-ink-500">
+                <p className="mt-0.5 break-all text-xs text-ink-500">
                   {c.nickname ? `@${c.nickname}` : "Sin nombre de usuario"}
                   {c.mlUserId ? ` · ID ${c.mlUserId}` : ""}
                   {` · Prioridad ${c.prioridad}`}
@@ -104,27 +107,27 @@ export default function CuentasMl({ cuentas, maximo, resaltada, onCuentas, onRec
                 <p className="mt-0.5 text-xs text-ink-500">
                   Stock sincronizado: {cuando(c.ultimaSync)} · Envíos sincronizados: {cuando(c.ultimaSyncEnvios)}
                 </p>
-                {c.ultimoError && <p className="mt-1 break-words text-xs text-brick-500">{c.ultimoError}</p>}
+                {c.ultimoError && <p className="mt-1 break-all text-xs text-brick-500">{c.ultimoError}</p>}
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
-                <button className="btn-ghost gap-1 px-2 py-1 text-xs" onClick={() => setEditando(c)}>
+                <button className="btn-ghost gap-1 px-2 py-1 text-xs min-h-11 sm:min-h-0" onClick={() => setEditando(c)}>
                   <Pencil size={13} /> Editar
                 </button>
                 {c.tipo === "revendedor" && (
-                  <button className="btn-ghost gap-1 px-2 py-1 text-xs" onClick={() => setLiquidando(c)}>
+                  <button className="btn-ghost gap-1 px-2 py-1 text-xs min-h-11 sm:min-h-0" onClick={() => setLiquidando(c)}>
                     <Receipt size={13} /> Liquidación
                   </button>
                 )}
-                <button className="btn-ghost gap-1 px-2 py-1 text-xs" onClick={() => pausar(c)} disabled={ocupada === c.id}>
+                <button className="btn-ghost gap-1 px-2 py-1 text-xs min-h-11 sm:min-h-0" onClick={() => pausar(c)} disabled={ocupada === c.id}>
                   {c.syncActiva ? <><Pause size={13} /> Pausar stock</> : <><Play size={13} /> Reanudar stock</>}
                 </button>
                 <button
-                  className={`${c.conectado ? "btn-ghost" : "btn-accent"} gap-1 px-2 py-1 text-xs`}
+                  className={`${c.conectado ? "btn-ghost" : "btn-accent"} min-h-11 gap-1 px-2 py-1 text-xs sm:min-h-0`}
                   onClick={() => ir(c.id)}
                 >
                   <Link2 size={13} /> Reconectar
                 </button>
-                <button className="btn-ghost gap-1 px-2 py-1 text-xs text-brick-500" onClick={() => desconectar(c)} disabled={ocupada === c.id}>
+                <button className="btn-ghost gap-1 px-2 py-1 text-xs text-brick-500 min-h-11 sm:min-h-0" onClick={() => desconectar(c)} disabled={ocupada === c.id}>
                   <Unlink size={13} /> Desconectar
                 </button>
               </div>
@@ -136,6 +139,7 @@ export default function CuentasMl({ cuentas, maximo, resaltada, onCuentas, onRec
       <LiquidacionMl cuenta={liquidando} onClose={() => setLiquidando(null)} />
       <EditarCuentaModal
         cuenta={editando}
+        cuentas={cuentas}
         onClose={() => setEditando(null)}
         onGuardada={(lista) => { setEditando(null); onCuentas(lista); }}
       />
@@ -143,7 +147,10 @@ export default function CuentasMl({ cuentas, maximo, resaltada, onCuentas, onRec
   );
 }
 
-function EditarCuentaModal({ cuenta, onClose, onGuardada }) {
+// El colchón sin override: el que rige hoy si no hay uno elegido; con override, el de fábrica de la regla (0 la principal, 1 las demás).
+const fabricaDelColchon = (c) => (c?.colchon == null ? c?.colchonEfectivo : null) ?? (c?.principal ? 0 : 1);
+
+function EditarCuentaModal({ cuenta, cuentas, onClose, onGuardada }) {
   const [form, setForm] = useState({});
   const [guardando, setGuardando] = useState(false);
   const [err, setErr] = useState("");
@@ -153,7 +160,7 @@ function EditarCuentaModal({ cuenta, onClose, onGuardada }) {
     setForm({
       etiqueta: cuenta.etiqueta || "",
       prioridad: cuenta.prioridad,
-      // El servidor puede no devolver el colchón: vacío es "no lo toco".
+      // `colchon` es sólo el override que se eligió; vacío = el de fábrica (el que rige se ve en el placeholder).
       colchon: cuenta.colchon ?? "",
       tipo: cuenta.tipo,
       activa: cuenta.activa,
@@ -164,15 +171,18 @@ function EditarCuentaModal({ cuenta, onClose, onGuardada }) {
     setErr("");
   }, [cuenta]);
 
+  const empatadas = (cuentas || []).filter((c) => c.id !== cuenta?.id && String(c.prioridad) === String(form.prioridad));
+
   async function guardar(e) {
     e.preventDefault();
     setGuardando(true); setErr("");
     const cambios = { etiqueta: form.etiqueta, prioridad: Number(form.prioridad), tipo: form.tipo, activa: form.activa };
-    if (form.colchon !== "" && form.colchon !== null) cambios.colchon = Number(form.colchon);
+    // Siempre se manda: null borra el override y vuelve al de fábrica.
+    cambios.colchon = form.colchon === "" || form.colchon == null ? null : Number(form.colchon);
     // Vacío = el valor de fábrica (null). Sólo en un revendedor: en una propia no se manda.
     if (form.tipo === "revendedor") {
-      cambios.gananciaPct = form.gananciaPct === "" ? null : Number(form.gananciaPct);
-      cambios.gananciaTope = form.gananciaTope === "" ? null : Number(form.gananciaTope);
+      cambios.gananciaPct = form.gananciaPct === "" || form.gananciaPct === "." ? null : Number(form.gananciaPct);
+      cambios.gananciaTope = form.gananciaTope === "" || form.gananciaTope === "." ? null : Number(form.gananciaTope);
     }
     try {
       const r = await actualizarCuentaMl(cuenta.id, cambios);
@@ -198,12 +208,17 @@ function EditarCuentaModal({ cuenta, onClose, onGuardada }) {
             <input id="ml-prioridad" type="number" min={1} max={99} step={1} required className="input" value={form.prioridad ?? ""}
               onChange={(e) => setForm({ ...form, prioridad: e.target.value })} />
             <p className="mt-1 text-xs text-ink-500">La más baja es la principal.</p>
+            {empatadas.length > 0 && (
+              <p role="status" className="mt-1 text-xs text-brass-700">
+                {empatadas.map((c) => c.nombre).join(", ")} ya tiene{empatadas.length > 1 ? "n" : ""} esta prioridad: desempata la cuenta conectada primero.
+              </p>
+            )}
           </div>
           <div>
             <label className="label" htmlFor="ml-colchon">Colchón (unidades)</label>
             <input id="ml-colchon" type="number" min={0} max={1000} step={1} className="input" value={form.colchon ?? ""}
-              onChange={(e) => setForm({ ...form, colchon: e.target.value })} placeholder="Sin cambios" />
-            <p className="mt-1 text-xs text-ink-500">Lo que se le guarda a la principal antes de ofrecerlo acá. De fábrica: 0 en la principal, 1 en las demás.</p>
+              onChange={(e) => setForm({ ...form, colchon: e.target.value })} placeholder={`De fábrica (${fabricaDelColchon(cuenta)})`} />
+            <p className="mt-1 text-xs text-ink-500">Lo que se le guarda a la principal antes de ofrecerlo acá. Vacío usa el de fábrica: 0 en la principal, 1 en las demás.</p>
           </div>
         </div>
         <div>
@@ -218,13 +233,13 @@ function EditarCuentaModal({ cuenta, onClose, onGuardada }) {
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
                 <label className="label" htmlFor="ml-ganancia-pct">Ganancia (%)</label>
-                <input id="ml-ganancia-pct" type="number" min={0} max={1000} step="any" className="input" value={form.gananciaPct ?? ""}
-                  onChange={(e) => setForm({ ...form, gananciaPct: e.target.value })} placeholder={String(GANANCIA_PCT_FABRICA)} />
+                <input id="ml-ganancia-pct" type="text" inputMode="decimal" className="input" value={form.gananciaPct ?? ""}
+                  onChange={(e) => setForm({ ...form, gananciaPct: decimal(e.target.value) })} placeholder={String(GANANCIA_PCT_FABRICA)} />
               </div>
               <div>
                 <label className="label" htmlFor="ml-ganancia-tope">Tope por prenda ($)</label>
-                <input id="ml-ganancia-tope" type="number" min={0} max={10000000} step="any" className="input" value={form.gananciaTope ?? ""}
-                  onChange={(e) => setForm({ ...form, gananciaTope: e.target.value })} placeholder={String(GANANCIA_TOPE_FABRICA)} />
+                <input id="ml-ganancia-tope" type="text" inputMode="numeric" className="input" value={form.gananciaTope ?? ""}
+                  onChange={(e) => setForm({ ...form, gananciaTope: e.target.value.replace(/\D/g, "") })} placeholder={String(GANANCIA_TOPE_FABRICA)} />
               </div>
             </div>
             <p className="text-xs text-ink-600">
@@ -233,7 +248,7 @@ function EditarCuentaModal({ cuenta, onClose, onGuardada }) {
               {" "}mayorista {$(60000)} → {$(netoRevendedor(60000, form.gananciaPct, form.gananciaTope))}
               {" "}(antes de las comisiones de ML, que el precio publicado suma aparte).
             </p>
-            <button type="button" className="btn-ghost px-2 py-1 text-xs" onClick={() => setForm({ ...form, gananciaPct: "", gananciaTope: "" })}>
+            <button type="button" className="btn-ghost min-h-11 px-2 py-1 text-xs sm:min-h-0" onClick={() => setForm({ ...form, gananciaPct: "", gananciaTope: "" })}>
               Restablecer a {GANANCIA_PCT_FABRICA} % y {$(GANANCIA_TOPE_FABRICA)}
             </button>
           </div>

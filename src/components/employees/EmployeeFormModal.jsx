@@ -161,9 +161,9 @@ export default function EmployeeFormModal({ open, onClose, onSave, posList = [],
                   <ul className="space-y-1">
                     {cuentasOrdenadas.map((c) => (
                       <li key={c.id}>
-                        <label className="flex items-center gap-2 text-sm text-ink-800">
+                        <label className="flex min-h-11 min-w-0 items-center gap-2 text-sm text-ink-800 sm:min-h-0">
                           <input type="checkbox" checked={cuentasSel.includes(c.id)} onChange={() => alternarCuenta(c.id)} />
-                          {c.nombre}
+                          <span className="min-w-0 break-all">{c.nombre}</span>
                           <span className="badge bg-paper-200 text-ink-700">{c.tipo === "revendedor" ? "Revendedor" : "Propia"}</span>
                         </label>
                       </li>

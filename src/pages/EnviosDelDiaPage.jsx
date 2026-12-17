@@ -15,6 +15,7 @@ import Modal from "../components/ui/Modal";
 import { useAuth } from "../context/AuthContext";
 import { canEdit, canView } from "../utils/permissions";
 import { analizarError } from "../utils/errores";
+import { consolidarPaquetes, resumirPaquetes } from "../utils/enviosDelDia";
 
 /*
  * La jornada del depósito.
@@ -65,6 +66,12 @@ const hoyISO = () => {
  * propia casilla.
  */
 const MINIMO_DIAS_ATRAS = 30;
+// El navegador no dejó abrir la pestaña del PDF: sin esto el clic parecería no hacer nada.
+const AVISO_VENTANA_BLOQUEADA = {
+  tipo: "stock",
+  titulo: "El navegador bloqueó la ventana de las etiquetas.",
+  detalle: "Permití las ventanas emergentes de este sitio (el candado de la barra de direcciones) y volvé a tocar el botón.",
+};
 const ALCANCES = {
   d30:  { texto: "Últimos 30 días",  atras: 30 },
   d60:  { texto: "Últimos 60 días",  atras: 60 },
@@ -541,14 +548,21 @@ export default function EnviosDelDiaPage() {
    * las cuentas múltiples), la principal. Los de otra plataforma no tienen.
    */
   const variasDeMl = cuentas.length > 1;
+  // Los envíos sin cuenta son de la principal (el flag `principal`, no el primero de la lista).
+  const principalMl = cuentas.find((c) => c.principal) || null;
   const nombreDeCuenta = (p) => {
     if (p.plataforma !== "mercadolibre") return null;
-    return (cuentas.find((c) => c.id === p.mlAccountId) || cuentas[0])?.nombre || null;
+    return (cuentas.find((c) => c.id === p.mlAccountId) || principalMl)?.nombre || null;
   };
-  const idDeCuenta = (p) => (p.plataforma !== "mercadolibre" ? null : (p.mlAccountId || cuentas[0]?.id));
+  const idDeCuenta = (p) => (p.plataforma !== "mercadolibre" ? null : (p.mlAccountId || principalMl?.id || null));
   const paquetes = (jornada?.paquetes || []).filter(
     (p) => !variasDeMl || !cuentaFiltro || idDeCuenta(p) === Number(cuentaFiltro),
   );
+  // Con el filtro por cuenta los contadores y la lista de picking se rehacen desde los paquetes que se ven: el
+  // servidor los armó con todos.
+  const filtrando = variasDeMl && Boolean(cuentaFiltro);
+  const consolidado = filtrando ? consolidarPaquetes(paquetes, locationId) : jornada?.consolidado;
+  const resumen = filtrando ? resumirPaquetes(paquetes, consolidado) : jornada?.resumen;
   const seleccionados = paquetes.filter((p) => elegidos.has(p.claveEnvio));
   const despachables = seleccionados.filter(
     (p) => (p.situacion === "para_enviar" || p.situacion === "con_faltante")
@@ -586,8 +600,16 @@ export default function EnviosDelDiaPage() {
   async function imprimirDeCuenta(c) {
     setErrorCuenta(null);
     try {
-      await abrirEtiquetas(c.envioIds, c.cuentaId);
+      const r = await abrirEtiquetas(c.envioIds, c.cuentaId);
+      if (!r.abierta) { setErrorCuenta(AVISO_VENTANA_BLOQUEADA); return; }
+      // Sólo "lista" si se abrió; si el PDF trae menos de las pedidas, se dice cuáles quedaron afuera.
       setCuentasListas((prev) => new Set(prev).add(c.cuentaId));
+      if (r.etiquetas != null && r.etiquetas < c.envioIds.length) {
+        setErrorCuenta({
+          tipo: "stock", titulo: `Se abrieron ${r.etiquetas} de ${c.envioIds.length} etiquetas de ${c.nombre}.`,
+          detalle: "Las demás no son de esa cuenta o ya no están conectadas: revisalas en el paquete.",
+        });
+      }
     } catch (e) {
       setErrorCuenta(analizarError(e, `No se pudieron traer las etiquetas de ${c.nombre}.`));
     }
@@ -597,11 +619,16 @@ export default function EnviosDelDiaPage() {
     if (!conEtiqueta.length) return;
     setTrabajando("etiquetas"); setError(null); setAviso("");
     try {
-      await abrirEtiquetas(conEtiqueta.map((p) => p.envioId));
-      const quedaron = seleccionados.length - conEtiqueta.length;
-      if (quedaron > 0) {
-        setAviso(`Se abrieron ${conEtiqueta.length} etiqueta(s). ${quedaron} de los `
-          + "seleccionados no tienen etiqueta de Mercado Libre.");
+      const r = await abrirEtiquetas(conEtiqueta.map((p) => p.envioId));
+      if (!r.abierta) { setError(AVISO_VENTANA_BLOQUEADA); return; }
+      const abiertas = r.etiquetas ?? conEtiqueta.length;
+      const sinEtiqueta = seleccionados.length - conEtiqueta.length;
+      // El servidor deja afuera las que no son de la cuenta (o de una cuenta que ya no está conectada).
+      const afuera = Math.max(0, conEtiqueta.length - abiertas);
+      if (sinEtiqueta > 0 || afuera > 0) {
+        setAviso(`Se abrieron ${abiertas} etiqueta(s).`
+          + (sinEtiqueta > 0 ? ` ${sinEtiqueta} de los seleccionados no tienen etiqueta de Mercado Libre.` : "")
+          + (afuera > 0 ? ` ${afuera} quedaron afuera: no son de esa cuenta o la cuenta ya no está conectada.` : ""));
       }
     } catch (e) {
       if (e.response?.status === 409 && e.response.data?.codigo === "VARIAS_CUENTAS") {
@@ -688,8 +715,6 @@ export default function EnviosDelDiaPage() {
       setImprimiendo(false);
     }
   }
-
-  const resumen = jornada?.resumen;
 
   return (
     <div>
@@ -925,7 +950,7 @@ export default function EnviosDelDiaPage() {
                 </p>
               </div>
               <ul className="divide-y divide-line">
-                {jornada.consolidado.map((l) => (
+                {consolidado.map((l) => (
                   <li key={`${l.locationId}-${l.sku}`} className="flex items-start gap-3 px-4 py-2.5">
                     <span className="mt-0.5 w-8 shrink-0 text-right font-display text-base font-semibold text-ink-950">
                       {l.unidades}

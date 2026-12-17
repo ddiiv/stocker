@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState } from "react";
 import * as authService from "../services/authService";
+import { registerAlcanceHandler } from "../lib/http";
 import { useIdleLogout } from "../hooks/useIdleLogout";
 import { limpiarPorCierreDeSesion } from "../utils/carritoPos";
 
@@ -47,6 +48,18 @@ export function AuthProvider({ children }) {
       setMotivoCierre(motivo);
       aplicarSesion(me);
     });
+  }, []);
+
+  // El dueño le cambió las cuentas al revendedor con la sesión abierta: el 403 de alcance vuelve a pedir /auth/me
+  // (a lo sumo una vez cada 5 s) para que la pantalla muestre lo que de verdad puede hacer.
+  useEffect(() => {
+    let ultimo = 0;
+    registerAlcanceHandler(() => {
+      if (Date.now() - ultimo < 5000) return;
+      ultimo = Date.now();
+      authService.getMe().then((me) => { if (me) aplicarSesion(me); });
+    });
+    return () => registerAlcanceHandler(null);
   }, []);
 
   // El backend ya rechaza la sesión vencida; esto además saca los datos de
