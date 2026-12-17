@@ -5,6 +5,7 @@ const { motivoDeBloqueo } = require('./plan');
 const { Business, Employee, EmployeeSession, Role } = require('../models');
 const sesiones = require('../services/sesionesService');
 const dosFactores = require('../services/dosFactoresService');
+const { rutaPermitida } = require('../config/alcanceRevendedor');
 
 // El token vive en una cookie httpOnly. El header Bearer se sigue aceptando
 // para clientes que no son el navegador (scripts, Postman) y para que las
@@ -111,7 +112,7 @@ async function requireAuth(req, res, next) {
     if (req.auth.type === 'employee') {
       const [empleado, fila] = await Promise.all([
         Employee.findByPk(req.auth.employeeId, {
-          attributes: ['id', 'businessId', 'activo', 'roleId', 'sesionesDesde', 'suspendidoPorPlan'],
+          attributes: ['id', 'businessId', 'activo', 'roleId', 'sesionesDesde', 'suspendidoPorPlan', 'mlAccountIds'],
           include: [{ model: Role, as: 'cargo', attributes: ['id', 'permisos'] }],
         }),
         sesiones.buscar(req.auth.sid),
@@ -156,6 +157,20 @@ async function requireAuth(req, res, next) {
       // cambiarle el cargo a alguien surte efecto en el pedido siguiente.
       req.auth.permisos = empleado.cargo?.permisos || {};
       req.auth.roleId = empleado.roleId;
+
+      /*
+       * Un revendedor (con cuentas de ML asignadas) sólo entra a lo de sus cuentas.
+       *
+       * Las cuentas salen de la fila de ahora, como los permisos, y nunca del token. Con alcance, lo que no está
+       * en la lista blanca de config/alcanceRevendedor es un 403 sea cual sea su cargo: es la barrera central, y
+       * cada ruta permitida filtra además por cuenta.
+       */
+      req.auth.mlAccountIds = empleado.mlAccountIds;
+      if (req.auth.mlAccountIds && !rutaPermitida(req.method, req.path)) {
+        return res.status(403).json({ message: 'Tu usuario sólo puede operar sus cuentas de Mercado Libre.' });
+      }
+    } else {
+      req.auth.mlAccountIds = null;
     }
 
     // Sesión deslizante: se corre la ventana de inactividad en cada pedido,

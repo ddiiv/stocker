@@ -23,12 +23,31 @@ const MAX_CUENTAS_PRODUCTO = 3;
 const ORDEN = [['prioridad', 'ASC'], ['id', 'ASC']];
 const error = (status, mensaje) => Object.assign(new Error(mensaje), { status });
 
-/** Las cuentas del negocio, la principal primero. */
-function cuentasDelNegocio(businessId, { soloActivas = false } = {}) {
+/*
+ * El alcance de quien pide: null = todas las cuentas del negocio; una lista = un revendedor, que sólo ve y opera
+ * esas. Sale de `req.auth.mlAccountIds`, que requireAuth escribe desde la fila del empleado (nunca del token).
+ */
+const alcanceDe = (auth) => (Array.isArray(auth?.mlAccountIds) ? auth.mlAccountIds : null);
+
+/*
+ * El filtro de alcance para lo que se busca por id de la fila (reclamos, mensajes, vínculos, pedidos): sin alcance
+ * no filtra; con él, sólo filas de sus cuentas (las que quedaron sin cuenta no son de nadie del alcance).
+ */
+const filtroDeAlcance = (auth, campo = 'mlAccountId') => {
+  const ids = alcanceDe(auth);
+  return ids ? { [campo]: { [Op.in]: ids.length ? ids : [-1] } } : {};
+};
+
+/** Las cuentas del negocio, la principal primero. Con `alcance`, sólo esas (un revendedor). */
+function cuentasDelNegocio(businessId, { soloActivas = false, alcance = null } = {}) {
   const where = { businessId };
   if (soloActivas) where.activa = { [Op.ne]: false };
+  if (alcance) where.id = { [Op.in]: alcance.length ? alcance : [-1] };
   return MercadoLibreAccount.findAll({ where, order: ORDEN });
 }
+
+/** Las cuentas que puede ver quien hace el pedido. */
+const cuentasDelAlcance = (req) => cuentasDelNegocio(req.auth.businessId, { alcance: alcanceDe(req.auth) });
 
 /** La principal: prioridad 1 (la más baja) y, a igual prioridad, la más vieja. Null si no hay ninguna. */
 function cuentaPrincipal(businessId) {
@@ -42,22 +61,28 @@ function cuentaPrincipal(businessId) {
  * contestar distinto según exista en otro negocio le diría a un negocio qué ids usa otro.
  * Null si el negocio no tiene ninguna cuenta (quien llama decide el mensaje).
  */
-async function cuentaDe(businessId, cuentaId = null) {
-  if (cuentaId === null || cuentaId === undefined || cuentaId === '') return cuentaPrincipal(businessId);
+async function cuentaDe(businessId, cuentaId = null, { alcance = null } = {}) {
+  if (cuentaId === null || cuentaId === undefined || cuentaId === '') {
+    // Un revendedor sin pedir ninguna recibe la primera de SUS cuentas, nunca la principal del dueño.
+    return alcance ? (await cuentasDelNegocio(businessId, { alcance }))[0] ?? null : cuentaPrincipal(businessId);
+  }
   const id = Number(cuentaId);
-  const cuenta = Number.isInteger(id) && id > 0
+  // Fuera del alcance es igual que no existir: el revendedor no se entera de qué otras cuentas hay.
+  const cuenta = Number.isInteger(id) && id > 0 && (!alcance || alcance.includes(id))
     ? await MercadoLibreAccount.findOne({ where: { id, businessId } })
     : null;
   if (!cuenta) throw error(404, 'Esa cuenta de Mercado Libre no existe en tu negocio.');
   return cuenta;
 }
 
-/** La cuenta que pide una ruta: `?cuentaId=` (validada contra el negocio de la sesión) o la principal. */
+/** La cuenta que pide una ruta: `?cuentaId=` (validada contra el negocio y el alcance de la sesión) o la principal. */
 function cuentaDePedido(req) {
-  return cuentaDe(req.auth.businessId, req.query?.cuentaId ?? null);
+  return cuentaDe(req.auth.businessId, req.query?.cuentaId ?? null, { alcance: alcanceDe(req.auth) });
 }
 
+// Una cuenta de revendedor nunca es "la principal": la prioridad es siempre del dueño (ni aunque sea la única).
 async function esPrincipal(cuenta) {
+  if (cuenta.tipo === 'revendedor') return false;
   const p = await cuentaPrincipal(cuenta.businessId);
   return Boolean(p) && p.id === cuenta.id;
 }
@@ -233,6 +258,7 @@ async function desconectar(businessId, cuentaId) {
 
 module.exports = {
   MAX_CUENTAS_NEGOCIO, MAX_CUENTAS_PRODUCTO,
+  alcanceDe, filtroDeAlcance, cuentasDelAlcance,
   cuentasDelNegocio, cuentaPrincipal, cuentaDe, cuentaDePedido, esPrincipal, filtroDeCuenta, nombreDe, colchonDe,
   productosDeLaCuenta, cuentasEfectivas, cuentasDelProducto, asignarCuentas, desconectar,
 };

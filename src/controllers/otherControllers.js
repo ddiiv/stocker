@@ -3,7 +3,8 @@ const { NO_ES_FERIA } = require('../utils/feria');
 const { cuitValido, emailValido, normalizarCuit } = require('../utils/identificadores');
 const { sanitizarPermisos } = require('../config/permisos');
 const bcrypt = require('bcryptjs');
-const { BusinessLocation, Role, Client, ProductVariant, Product, StockMovement } = require('../models');
+const { BusinessLocation, Role, Client, ProductVariant, Product, StockMovement, Employee } = require('../models');
+const { permisosDeMas } = require('../services/mercadolibreRevendedorService');
 const reglaMayorista = require('../services/reglaMayoristaService');
 const { TIPOS, NOMBRES } = require('../config/lugares');
 const { ilikeOperator, citar } = require('../utils/sqlHelpers');
@@ -223,6 +224,18 @@ const updateRole = async (req, res, next) => {
       return res.status(403).json({
         message: 'No podés cambiar los permisos de tu propio cargo. Pedíselo al dueño de la cuenta.',
       });
+    }
+
+    // Un cargo que usa algún revendedor (con cuentas de ML asignadas) no puede ganar permisos de más.
+    if (patch.permisos !== undefined) {
+      const hay = await Employee.count({ where: { roleId: role.id, businessId: req.auth.businessId, mlAccountIds: { [Op.ne]: null } } });
+      const demas = hay ? permisosDeMas(patch.permisos) : [];
+      if (demas.length) {
+        return res.status(409).json({
+          message: `Este cargo lo usa un revendedor de Mercado Libre y no puede darle permisos de más (${demas.join(', ')}). `
+            + 'Sacale el alcance de cuentas al usuario o creá otro cargo.',
+        });
+      }
     }
 
     await role.update(patch);

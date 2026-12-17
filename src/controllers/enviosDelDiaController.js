@@ -32,6 +32,7 @@ const getDelDia = async (req, res, next) => {
       // Cuántos días hacia atrás. El servicio nunca baja de 30.
       diasAtras: req.query.diasAtras ? Number(req.query.diasAtras) : null,
       filtro: req.query.filtro || null,
+      mlAccountIds: cuentasMl.alcanceDe(req.auth),
     });
     res.json(jornada);
   } catch (e) { next(e); }
@@ -56,6 +57,7 @@ const getPdf = async (req, res, next) => {
       // Cuántos días hacia atrás. El servicio nunca baja de 30.
       diasAtras: req.query.diasAtras ? Number(req.query.diasAtras) : null,
       filtro: req.query.filtro || null,
+      mlAccountIds: cuentasMl.alcanceDe(req.auth),
     });
 
     const negocio = await Business.findByPk(req.auth.businessId, {
@@ -183,7 +185,8 @@ const getEtiquetas = async (req, res, next) => {
       return res.status(400).json({ message: 'Elegí al menos un envío.' });
     }
 
-    const cuentas = await cuentasMl.cuentasDelNegocio(req.auth.businessId);
+    // Un revendedor sólo ve (y pide etiquetas de) sus cuentas.
+    const cuentas = await cuentasMl.cuentasDelAlcance(req);
     if (!cuentas.some((c) => c.refreshToken)) {
       return res.status(409).json({
         message: 'No hay ninguna cuenta de Mercado Libre conectada. Conectala en Integraciones.',
@@ -195,6 +198,7 @@ const getEtiquetas = async (req, res, next) => {
         businessId: req.auth.businessId,
         plataforma: 'mercadolibre',
         envioId: { [Op.in]: pedidos },
+        ...cuentasMl.filtroDeAlcance(req.auth),
       },
       attributes: ['envioId', 'mlAccountId'],
     });
@@ -277,10 +281,13 @@ const postSincronizar = async (req, res, next) => {
   try {
     const forzar = req.query.forzar === '1' || req.body?.forzar === true;
     // Se reconcilia una cuenta (`?cuentaId=`) o, sin pedirla, todas las del negocio: la jornada las mezcla.
-    const cuentaId = req.query.cuentaId ?? null;
+    // `?cuentaId=` se valida contra el negocio y el alcance (un revendedor sólo puede pedir las suyas).
+    const cuentaId = req.query.cuentaId ? (await cuentasMl.cuentaDePedido(req)).id : null;
     if (cuentaId) return res.json(await mlPedidos.reconciliarEnvios(req.auth.businessId, { forzar, cuentaId }));
-    const todas = await cuentasMl.cuentasDelNegocio(req.auth.businessId);
-    if (todas.length < 2) return res.json(await mlPedidos.reconciliarEnvios(req.auth.businessId, { forzar }));
+    const todas = await cuentasMl.cuentasDelAlcance(req);
+    if (!todas.length && cuentasMl.alcanceDe(req.auth)) return res.json({ omitido: true, motivo: 'sin_cuentas' });
+    // Con una sola cuenta se la pide por id: sin él se tomaría la principal del negocio, que para un revendedor es ajena.
+    if (todas.length < 2) return res.json(await mlPedidos.reconciliarEnvios(req.auth.businessId, { forzar, ...(todas[0] ? { cuentaId: todas[0].id } : {}) }));
     const resultados = [];
     for (const c of todas) resultados.push(await mlPedidos.reconciliarEnvios(req.auth.businessId, { forzar, cuentaId: c.id }).catch((e) => ({ omitido: true, motivo: 'error', error: e.message })));
     // Un solo contestar: los cambios se suman y, si alguna cuenta falló, se dice.

@@ -1371,6 +1371,20 @@ const Employee = db.define('Employee', {
    * índice: llega por ensureColumns.
    */
   suspendidoPorPlan: { type: DataTypes.BOOLEAN, allowNull: true, defaultValue: false },
+  /*
+   * Las cuentas de Mercado Libre que este usuario puede ver y operar (ids, como JSON). Nulo = todas, como siempre.
+   * Con una lista es un revendedor: sólo ve y toca lo de SUS cuentas y nada más del negocio (ver
+   * mercadolibreRevendedorService y el candado de middleware/auth). Una lista vacía no ve ninguna: falla cerrado.
+   */
+  mlAccountIds: {
+    type: DataTypes.TEXT, allowNull: true,
+    get() {
+      const crudo = this.getDataValue('mlAccountIds');
+      if (crudo === null || crudo === undefined) return null;
+      try { const l = JSON.parse(crudo); return Array.isArray(l) ? l.map(Number).filter(Number.isInteger) : []; } catch { return []; }
+    },
+    set(v) { this.setDataValue('mlAccountIds', v === null || v === undefined ? null : JSON.stringify(v)); },
+  },
 }, { tableName: 'employees' });
 
 // ─── Client ───────────────────────────────────────────────────────

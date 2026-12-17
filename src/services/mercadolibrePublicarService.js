@@ -36,6 +36,7 @@ const guiasMl = require('./mercadolibreGuiasService');
 const fichasMl = require('./mercadolibreFichaService');
 const { ejesDe } = require('./tiendaService');
 const { cantidadesPublicables } = require('./stockPublicableService');
+const precios = require('./precioService');
 const { NO_ES_FERIA } = require('../utils/feria');
 const fotosStocker = require('./fotoService');
 
@@ -78,6 +79,10 @@ const PARAMETROS_POR_DEFECTO = {
   fotosUrl: '',
   // Unidades que esta cuenta deja para la principal. Sin valor: 0 en la principal y 1 en las demás (ver colchonDe).
   colchon: null,
+  // Sólo para las cuentas de un revendedor (ver netoObjetivo): su ganancia por prenda sobre el precio mayorista es
+  // min(gananciaPct % del mayorista, gananciaTope). Decidido por el dueño (2026-12-17).
+  gananciaPct: 40,
+  gananciaTope: 15000,
 };
 
 // Con las fotos en Stocker no hay guía de isu: la cuenta no tiene tienda (la guía para esas cuentas es trabajo pendiente).
@@ -93,6 +98,8 @@ function parametrosDe(cuenta) {
   try { guardados = JSON.parse(cuenta?.publicarConfig || '{}') || {}; } catch { /* JSON roto: valen los de fábrica */ }
   const salida = { ...PARAMETROS_POR_DEFECTO };
   for (const k of Object.keys(PARAMETROS_POR_DEFECTO)) if (guardados[k] != null) salida[k] = guardados[k];
+  // No se guarda: sale del tipo de la cuenta. Cambia la base del precio (mayorista en vez de costo), ver netoObjetivo.
+  salida.revendedor = cuenta?.tipo === 'revendedor';
   return salida;
 }
 
@@ -113,6 +120,8 @@ function validarParametros(entrada) {
   num('umbral', 1, 1e9, 'El umbral de envío gratis');
   num('extraPct', 0, 90, 'El extra para descuentos');
   num('pesoGramos', 1, 100000, 'El peso en gramos');
+  num('gananciaPct', 0, 1000, 'La ganancia del revendedor (%)');
+  num('gananciaTope', 0, 1e7, 'El tope de ganancia del revendedor');
   if (p.colchon != null && p.colchon !== '') {
     num('colchon', 0, 1000, 'El colchón');
     p.colchon = Math.trunc(p.colchon);
@@ -155,7 +164,7 @@ async function parametros(businessId, cuentaId = null) {
 async function guardarParametros(businessId, cambios, cuentaId = null) {
   const cuenta = await cuentaDe(businessId, cuentaId);
   const actual = await fotosStocker.fuenteDe(businessId);
-  const { fuenteFotos, ...nuevos } = validarParametros({ ...parametrosDe(cuenta), ...(cambios || {}), fuenteFotos: cambios?.fuenteFotos ?? actual });
+  const { fuenteFotos, revendedor, ...nuevos } = validarParametros({ ...parametrosDe(cuenta), ...(cambios || {}), fuenteFotos: cambios?.fuenteFotos ?? actual });
   await cuenta.update({ publicarConfig: JSON.stringify(nuevos) });
   if (fuenteFotos !== actual) await Business.update({ fuenteFotos }, { where: { id: businessId } });
   return { ...nuevos, colchon: await cuentasMl.colchonDe(cuenta), fuenteFotos };
@@ -164,6 +173,22 @@ async function guardarParametros(businessId, cambios, cuentaId = null) {
 // ── Precio "al revés" ─────────────────────────────────────────────
 
 const redondear2 = (n) => Math.round(n * 100) / 100;
+
+/*
+ * Lo que tiene que quedarle a la cuenta por prenda, después de lo que cobra ML.
+ *
+ * La del dueño: costo × multiplicador + packing. La de un revendedor: su costo es el precio MAYORISTA (lo que le
+ * cobra el dueño) y gana min(gananciaPct % del mayorista, gananciaTope) por prenda, sin packing (despacha el
+ * depósito del dueño). El que llama pasa el mayorista como `costo`: ver datosDeStocker.
+ */
+function netoObjetivo(costo, p = PARAMETROS_POR_DEFECTO) {
+  const c = Number(costo) || 0;
+  if (!p.revendedor) return c * p.multiplicador + p.packing;
+  return c + Math.min(c * p.gananciaPct / 100, p.gananciaTope);
+}
+
+// Lo mínimo que debería recuperar la cuenta por prenda: el costo y el packing (el revendedor, su mayorista).
+const pisoDe = (costo, p = PARAMETROS_POR_DEFECTO) => (p.revendedor ? Number(costo) || 0 : (Number(costo) || 0) + p.packing);
 
 /*
  * El precio que hay que publicar para que, después de lo que cobra ML y con el
@@ -187,7 +212,7 @@ function precioMl(costo, p = PARAMETROS_POR_DEFECTO) {
   const com = p.comisionPct / 100;
   const cuo = p.cuotasPct / 100;
   const ext = p.extraPct / 100;
-  const neto = c * p.multiplicador + p.packing;
+  const neto = netoObjetivo(c, p);
   const sinEnvio = neto / (1 - com);
   // toFixed: 1000.0000000001 por redondeo de coma flotante no debe subir un peso.
   const aPesos = (n) => Math.ceil(Number(n.toFixed(6)));
@@ -503,7 +528,9 @@ function armarVista({ productos, datos, parametros: params, modelo: elegido, pro
       const ox = otros ? otros.r.porVariante.get(v.sku) : null;
       const problemas = [];
       if (v.esPack) problemas.push(problema('ES_PACK', 'Es un pack: se publica a mano.'));
-      if (!precio) problemas.push(problema('SIN_COSTO', 'No tiene costo cargado en Stocker (ni la variante ni el producto).'));
+      if (!precio) problemas.push(problema('SIN_COSTO', params.revendedor
+        ? 'No tiene precio mayorista cargado en Stocker (ni la variante ni el producto).'
+        : 'No tiene costo cargado en Stocker (ni la variante ni el producto).'));
       if (!urls.length) problemas.push(problema('SIN_FOTOS', fuente === 'stocker'
         ? 'No hay fotos de este color ni generales cargadas en Stocker: cargalas en el detalle del producto.'
         : 'La tienda no tiene fotos de este color ni generales para este SKU.'));
@@ -1037,15 +1064,17 @@ async function datosDeStocker(businessId, skus, cuenta = null) {
   // El mismo número que publica la sincronización: disponible en los locales online menos el margen.
   const cantidades = await cantidadesPublicables(businessId, locales, variantes, { colchon: cuenta ? await cuentasMl.colchonDe(cuenta) : 0 });
   const datos = new Map();
+  // La cuenta de un revendedor parte del precio MAYORISTA: el costo del dueño no sale nunca de acá.
+  const reventa = cuenta?.tipo === 'revendedor';
   for (const v of variantes) {
     const prod = v.producto;
     if (!datos.has(prod.skuAgrupador)) {
-      datos.set(prod.skuAgrupador, { titulo: prod.titulo, descripcion: prod.descripcion, costo: prod.costo, genero: prod.genero, tela: prod.tela, variantes: [] });
+      datos.set(prod.skuAgrupador, { titulo: prod.titulo, descripcion: prod.descripcion, costo: reventa ? precios.precioMayorista(null, prod) : prod.costo, genero: prod.genero, tela: prod.tela, variantes: [] });
     }
     const { color, talle } = ejesDe(v);
     datos.get(prod.skuAgrupador).variantes.push({
       sku: v.sku, color, talle, esPack: Boolean(v.esPack),
-      stock: cantidades.get(v.id)?.cantidad || 0, costo: v.costo,
+      stock: cantidades.get(v.id)?.cantidad || 0, costo: reventa ? precios.precioMayorista(v, prod) : v.costo,
       // Para los productos que no son ropa: los ejes tal cual (ejesDe tomaría el primero como color) y el código de barras.
       ejes: fichasMl.ejesDeVariante(v), colorReal: fotosStocker.colorDe(v), codigoBarras: v.codigoBarras || null,
     });
@@ -1570,9 +1599,9 @@ async function asignarGuiasPublicadas(businessId, { simular = true, onProgreso =
 
 module.exports = {
   PARAMETROS_POR_DEFECTO,
-  parametros, guardarParametros, validarParametros,
-  precioMl, fotosPorColor, recortarFotos, indiceDeFotos, leerModelo, armarVista, armarItem,
-  publicarItems, validarItems, con429, ponerDescuento, renovarDescuentos,
+  parametros, parametrosDe, guardarParametros, validarParametros,
+  precioMl, netoObjetivo, pisoDe, fotosPorColor, recortarFotos, indiceDeFotos, leerModelo, armarVista, armarItem,
+  datosDeStocker, publicarItems, validarItems, con429, ponerDescuento, renovarDescuentos,
   vistaPrevia, validar, publicar, validarPedido, medidasDeDominios, resolverGuias, leerGuia, descontarPublicadas, unificarColores, coloresPublicados,
   planDeFotos, aplicarFotos, guiasConPacks, sincronizarFotos, asignarGuiasPublicadas, guiaDeItem,
   // Para la administración de publicaciones (mercadolibreAdminService).

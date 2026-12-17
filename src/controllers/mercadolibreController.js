@@ -3,6 +3,7 @@ const mlPedidos = require('../services/mercadolibrePedidosService');
 const mlPublicar = require('../services/mercadolibrePublicarService');
 const mlFicha = require('../services/mercadolibreFichaService');
 const mlAdmin = require('../services/mercadolibreAdminService');
+const revendedor = require('../services/mercadolibreRevendedorService');
 const trabajos = require('../services/trabajosService');
 const { log, sinDatos } = require('../utils/logger');
 const { Op } = require('sequelize');
@@ -37,14 +38,23 @@ const resumenDeCuenta = (c, principal, vinculos = 0, colchon = null) => ({
   ultimoError: c.ultimoError,
   vinculosManuales: vinculos,
   colchon,
+  // La regla de precio de la cuenta de un revendedor (mayorista + min(pct % del mayorista, tope)); nulos en las propias.
+  gananciaPct:   c.tipo === 'revendedor' ? mlPublicar.parametrosDe(c).gananciaPct : null,
+  gananciaTope:  c.tipo === 'revendedor' ? mlPublicar.parametrosDe(c).gananciaTope : null,
 });
 
-const listaDeCuentas = async (businessId) => {
+/*
+ * Con `alcance` (un revendedor) sólo salen sus cuentas, y sin el cliente ni el colchón: son del dueño. El
+ * "principal" se decide sobre todas las del negocio, no sobre las suyas.
+ */
+const listaDeCuentas = async (businessId, alcance = null) => {
   const todas = await cuentasMl.cuentasDelNegocio(businessId);
   const out = [];
   for (const [i, c] of todas.entries()) {
+    if (alcance && !alcance.includes(c.id)) continue;
     const vinculos = await MercadoLibreLink.count({ where: { businessId, ...await cuentasMl.filtroDeCuenta(c) } });
-    out.push(resumenDeCuenta(c, i === 0, vinculos, await cuentasMl.colchonDe(c)));
+    const resumen = resumenDeCuenta(c, i === 0, vinculos, await cuentasMl.colchonDe(c));
+    out.push(alcance ? { ...resumen, clientId: null, colchon: null } : resumen);
   }
   return out;
 };
@@ -62,7 +72,7 @@ const status = async (req, res, next) => {
         hint: 'Faltan las variables ML_CLIENT_ID, ML_CLIENT_SECRET y ML_REDIRECT_URI en el servidor. Creá una app en developers.mercadolibre.com.ar y cargalas.',
       });
     }
-    const cuentas = await listaDeCuentas(req.auth.businessId);
+    const cuentas = await listaDeCuentas(req.auth.businessId, cuentasMl.alcanceDe(req.auth));
     if (!cuentas.length) return res.json({ configurado: true, conectado: false, cuentas: [], maximo: cuentasMl.MAX_CUENTAS_NEGOCIO });
     const [p] = cuentas;
     res.json({
@@ -83,12 +93,12 @@ const status = async (req, res, next) => {
 // GET /api/mercadolibre/cuentas  → las cuentas del negocio, la principal primero
 const listarCuentas = async (req, res, next) => {
   try {
-    res.json({ cuentas: await listaDeCuentas(req.auth.businessId), maximo: cuentasMl.MAX_CUENTAS_NEGOCIO });
+    res.json({ cuentas: await listaDeCuentas(req.auth.businessId, cuentasMl.alcanceDe(req.auth)), maximo: cuentasMl.MAX_CUENTAS_NEGOCIO });
   } catch (e) { next(e); }
 };
 
 /*
- * PATCH /api/mercadolibre/cuentas/:id   { etiqueta?, prioridad?, tipo?, clientId?, activa?, syncActiva?, colchon? }
+ * PATCH /api/mercadolibre/cuentas/:id   { etiqueta?, prioridad?, tipo?, clientId?, activa?, syncActiva?, colchon?, gananciaPct?, gananciaTope? }
  *
  * Lo que el dueño ajusta de cada cuenta. La prioridad decide la principal (la más baja gana la última unidad);
  * `activa: false` la saca de los barridos y de la sincronización automática (las ventas se siguen tomando);
@@ -139,6 +149,18 @@ const actualizarCuenta = async (req, res, next) => {
         if (!Number.isInteger(n) || n < 0 || n > 1000) throw error('El colchón es un número entero entre 0 y 1000.');
         cambios.publicarConfig = JSON.stringify({ ...(JSON.parse(cuenta.publicarConfig || '{}') || {}), colchon: n });
       }
+    }
+    // La ganancia del revendedor (gananciaPct y gananciaTope, en publicarConfig). null o '' vuelve al valor de fábrica.
+    for (const [campo, tope, nombre] of [['gananciaPct', 1000, 'La ganancia (%)'], ['gananciaTope', 1e7, 'El tope de ganancia']]) {
+      if (b[campo] === undefined) continue;
+      const cfg = JSON.parse(cambios.publicarConfig ?? cuenta.publicarConfig ?? '{}') || {};
+      if (b[campo] === null || b[campo] === '') delete cfg[campo];
+      else {
+        const n = Number(b[campo]);
+        if (!Number.isFinite(n) || n < 0 || n > tope) throw error(`${nombre} es un número entre 0 y ${tope}.`);
+        cfg[campo] = n;
+      }
+      cambios.publicarConfig = JSON.stringify(cfg);
     }
     if (Object.keys(cambios).length) await cuenta.update(cambios);
     const cuentas = await listaDeCuentas(businessId);
@@ -372,7 +394,11 @@ const importarEstado = async (req, res, next) => {
  * GET     /mercadolibre/publicar/estado       cómo viene la tanda
  */
 const publicarParametros = async (req, res, next) => {
-  try { res.json(await mlPublicar.parametros(req.auth.businessId, await cuentaIdDe(req))); } catch (e) { next(e); }
+  try {
+    const p = await mlPublicar.parametros(req.auth.businessId, await cuentaIdDe(req));
+    // El colchón es del dueño (cuánto se guarda para la principal): un revendedor no lo ve.
+    res.json(cuentasMl.alcanceDe(req.auth) ? { ...p, colchon: null } : p);
+  } catch (e) { next(e); }
 };
 
 const publicarGuardarParametros = async (req, res, next) => {
@@ -606,6 +632,33 @@ const setLocales = async (req, res, next) => {
   } catch (e) { next(e); }
 };
 
+/*
+ * GET /api/mercadolibre/stock?cuentaId=&buscar=&pagina=&porPagina=
+ *
+ * Lo que la cuenta puede vender (disponible menos margen y colchón) y su precio mayorista. Es lo que ve el
+ * revendedor del stock: nunca el costo ni lo que hay en cada local. Ver mercadolibreRevendedorService.
+ */
+const stockDeLaCuenta = async (req, res, next) => {
+  try {
+    const cuenta = await cuentasMl.cuentaDePedido(req);
+    if (!cuenta) return res.status(400).json({ message: 'No hay una cuenta de MercadoLibre conectada.' });
+    res.json(await revendedor.stockDeLaCuenta(cuenta, req.query));
+  } catch (e) { next(e); }
+};
+
+/*
+ * GET /api/mercadolibre/cuentas/:id/liquidacion?desde=AAAA-MM-DD&hasta=AAAA-MM-DD
+ *
+ * Lo despachado de una cuenta de revendedor en el período, a precio mayorista: el reporte para cobrarle. No
+ * carga nada a la cuenta corriente (ver el aviso del reporte). Es del dueño: el candado le cierra la ruta al revendedor.
+ */
+const liquidacion = async (req, res, next) => {
+  try {
+    const cuenta = await cuentasMl.cuentaDe(req.auth.businessId, req.params.id, { alcance: cuentasMl.alcanceDe(req.auth) });
+    res.json(await revendedor.liquidacion(cuenta, req.query));
+  } catch (e) { next(e); }
+};
+
 // ── Vínculos manuales SKU ↔ publicación ──────────────────────────
 const listLinks = async (req, res, next) => {
   try {
@@ -636,7 +689,7 @@ const upsertLink = async (req, res, next) => {
 const deleteLink = async (req, res, next) => {
   try {
     const borrados = await MercadoLibreLink.destroy({
-      where: { id: req.params.id, businessId: req.auth.businessId },
+      where: { id: req.params.id, businessId: req.auth.businessId, ...cuentasMl.filtroDeAlcance(req.auth) },
     });
     if (!borrados) return res.status(404).json({ message: 'Vínculo no encontrado.' });
     res.status(204).send();
@@ -691,6 +744,6 @@ const notificacion = async (req, res) => {
   }
 };
 
-module.exports = { status, listarCuentas, actualizarCuenta, productoCuentas, guardarProductoCuentas, authUrl, callback, disconnect, preview, sync, importarPedidos, getLocales, setLocales, listLinks, upsertLink, deleteLink, notificacion, cobertura, republicar, reactivar, importarEstado,
+module.exports = { status, listarCuentas, actualizarCuenta, stockDeLaCuenta, liquidacion, productoCuentas, guardarProductoCuentas, authUrl, callback, disconnect, preview, sync, importarPedidos, getLocales, setLocales, listLinks, upsertLink, deleteLink, notificacion, cobertura, republicar, reactivar, importarEstado,
   publicarParametros, publicarGuardarParametros, publicarVistaPrevia, publicarCategorias, publicarCategoria, publicarFicha, publicarGuardarFicha, publicarMedidas, publicarValidar, publicarDescuento, publicarUnificarColores, publicarTanda, publicarEstado, publicarFotos, publicarFotosEstado, publicarGuias, publicarGuiasEstado,
   adminVincular, adminDesvincular, adminListar, adminDescripcion, adminGuardarDescripcion, adminNombre, adminEstado, adminColores, adminCalcular, adminPreciosVista, adminPreciosAplicar, adminPreciosEstado };

@@ -550,6 +550,10 @@ r.delete('/mercadolibre/disconnect',  requireAuth, requirePermission('integracio
 // Varias cuentas de ML por negocio. Las rutas que operan sobre una cuenta aceptan `?cuentaId=` (por defecto, la principal).
 r.get   ('/mercadolibre/cuentas',     requireAuth, requirePermission('integraciones','ver'),    mlCtrl.listarCuentas);
 r.patch ('/mercadolibre/cuentas/:id', requireAuth, requirePermission('integraciones','editar'), mlCtrl.actualizarCuenta);
+// La liquidación de una cuenta de revendedor (lo despachado × precio mayorista). Sólo reporte, no carga ventas.
+r.get   ('/mercadolibre/cuentas/:id/liquidacion', requireAuth, requirePermission('integraciones','ver'), mlCtrl.liquidacion);
+// Lo que una cuenta puede vender (disponible − margen − colchón) con su precio mayorista; es el stock que ve el revendedor.
+r.get   ('/mercadolibre/stock',       requireAuth, requirePermission('integraciones','ver'),    mlCtrl.stockDeLaCuenta);
 r.delete('/mercadolibre/cuentas/:id', requireAuth, requirePermission('integraciones','editar'), mlCtrl.disconnect);
 // En qué cuentas se publica un producto (hasta 3; sin asignar, sólo la principal).
 r.get   ('/mercadolibre/productos/:id/cuentas', requireAuth, requirePermission('integraciones','ver'),    mlCtrl.productoCuentas);

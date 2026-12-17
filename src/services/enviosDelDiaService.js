@@ -212,11 +212,14 @@ function limitesDelRango(fecha, diasAdelante, diasAtras) {
  * @param {number} [opts.locationId]  sólo lo que sale de este local.
  * @param {string} [opts.envioTipo]   'flex' para ver sólo los que tienen reloj.
  * @param {boolean} [opts.incluirDespachados] para ver la jornada completa al cierre.
+ * @param {number[]} [opts.mlAccountIds] sólo los pedidos de esas cuentas de ML (el alcance de un revendedor).
  * @param {number} [opts.diasAtras]   cuántos días para atrás. Nunca menos de 30.
  */
 async function delDia(businessId, {
   fecha = null, locationId = null, envioTipo = null,
   incluirDespachados = false, diasAdelante = 0, diasAtras = null, filtro = null,
+  // Un revendedor: sólo los pedidos de SUS cuentas de ML (nada de otras cuentas ni de pedidos sin cuenta). Null = todos.
+  mlAccountIds = null,
 } = {}) {
   const { desde, hasta, dias, diasAtras: atras, dia } = limitesDelRango(fecha, diasAdelante, diasAtras);
 
@@ -321,6 +324,7 @@ async function delDia(businessId, {
     ],
   };
   if (envioTipo) where.envioTipo = String(envioTipo);
+  if (mlAccountIds) where.mlAccountId = { [Op.in]: mlAccountIds.length ? mlAccountIds : [-1] };
 
   /*
    * El filtro por estado se aplica en memoria y no en el `where`.

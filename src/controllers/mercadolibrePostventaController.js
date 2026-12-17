@@ -12,7 +12,7 @@ const postventa = require('../services/mercadolibrePostventaService');
 const {
   MercadoLibreMensaje, MercadoLibreReclamo, PedidoPlataforma,
 } = require('../models');
-const { cuentaDePedido, filtroDeCuenta } = require('../services/mercadolibreCuentasService');
+const { cuentaDePedido, filtroDeCuenta, filtroDeAlcance } = require('../services/mercadolibreCuentasService');
 
 /** La cuenta conectada (`?cuentaId=` o la principal), o un 409 que dice qué hacer. */
 async function cuentaDe(req, res) {
@@ -132,6 +132,8 @@ const marcarLeida = async (req, res, next) => {
           packId: String(req.params.packId),
           deQuien: 'comprador',
           leidoEn: null,
+          // Un revendedor sólo marca lo de sus cuentas.
+          ...filtroDeAlcance(req.auth),
         },
       },
     );
@@ -216,7 +218,7 @@ const listarReclamos = async (req, res, next) => {
 const seguirReclamo = async (req, res, next) => {
   try {
     const r = await MercadoLibreReclamo.findOne({
-      where: { id: Number(req.params.id), businessId: req.auth.businessId },
+      where: { id: Number(req.params.id), businessId: req.auth.businessId, ...filtroDeAlcance(req.auth) },
     });
     if (!r) return res.status(404).json({ message: 'Ese reclamo no existe en este negocio.' });
 

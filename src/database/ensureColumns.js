@@ -348,6 +348,8 @@ const COLUMNAS_ESPERADAS = {
     sesionesDesde: { type: DataTypes.DATE, allowNull: true },
     // Suspendido porque el plan bajó (va con activo=false). Nulo = no lo está.
     suspendidoPorPlan: { type: DataTypes.BOOLEAN, allowNull: true, defaultValue: false },
+    // Revendedor de ML: las cuentas (ids, JSON) que puede ver y operar. Nulo = todas. Ver el modelo.
+    mlAccountIds: { type: DataTypes.TEXT, allowNull: true },
   },
   products: {
     // Producto de feria: se vende sin llevar inventario. Ver el modelo.

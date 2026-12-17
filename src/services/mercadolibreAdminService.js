@@ -20,6 +20,7 @@ const stockService = require('./stockService');
 const publicables = require('./stockPublicableService');
 const ml = require('./mercadolibreService');
 const pub = require('./mercadolibrePublicarService');
+const precios = require('./precioService');
 const { ejesDe } = require('./tiendaService');
 
 const ML_API = 'https://api.mercadolibre.com';
@@ -102,12 +103,15 @@ async function cruceDe(businessId, cuenta) {
     const sku = manual.get(`${item.id}:${variacion?.id ?? ''}`) || ml.skuDe(variacion || item);
     return { sku: sku || null, variante: (sku && porSku.get(sku)) || null };
   };
-  return { links, variantes, de };
+  return { links, variantes, de, cuenta };
 }
 
-const costoDe = (v) => {
+// El costo base del precio. En la cuenta de un revendedor es el precio MAYORISTA: el costo del dueño no sale de acá.
+const costoDe = (v, cuenta = null) => {
   if (!v) return null;
-  const c = Number(v.costo) > 0 ? Number(v.costo) : Number(v.producto?.costo);
+  const c = cuenta?.tipo === 'revendedor'
+    ? precios.precioMayorista(v, v.producto)
+    : Number(v.costo) > 0 ? Number(v.costo) : Number(v.producto?.costo);
   return c > 0 ? c : null;
 };
 
@@ -687,7 +691,7 @@ function opcionalEnRango(x, min, max, nombre) {
 function datosDe(item, cruce) {
   const filas = (item.variations?.length ? item.variations : [null]).map((v) => cruce.de(item, v));
   // Modelo viejo: el precio es uno para todas las variaciones, así que vale el costo más alto.
-  const costos = filas.map((f) => costoDe(f.variante)).filter(Boolean);
+  const costos = filas.map((f) => costoDe(f.variante, cruce.cuenta)).filter(Boolean);
   const pcts = cruce.links.filter((l) => String(l.mlItemId) === String(item.id) && l.descuentoPct >= pub.DESCUENTO_MIN_PCT).map((l) => l.descuentoPct);
   return {
     sku: filas[0].sku,
@@ -704,7 +708,7 @@ const conGanancia = (desglose, costo, params) => {
   return {
     ...d,
     ganancia: costo ? r2(d.leQueda - costo) : null,
-    bajoPiso: costo ? d.leQueda < costo + params.packing : null,
+    bajoPiso: costo ? d.leQueda < pub.pisoDe(costo, params) : null,
   };
 };
 
@@ -713,7 +717,7 @@ function evaluador(base) {
   return (precio, { fresco = false, cobrado = null } = {}) => cotizar({ ...base, precio, cobrado, memo: fresco ? null : memo });
 }
 
-const objetivoPorDefecto = (costo, params) => r2(costo * params.multiplicador + params.packing);
+const objetivoPorDefecto = (costo, params) => r2(pub.netoObjetivo(costo, params));
 
 /*
  * Con `precio`, qué queda. Sin él, el precio mínimo que deja `quiere` (por
@@ -779,7 +783,7 @@ async function vistaPreviaPrecios(businessId, { cambios, pesoGramos, cuentaId = 
     const fila = {
       itemId: String(item.id), nombre: item.family_name || item.title || null, sku: d.sku,
       color: valorDe(item.attributes, 'COLOR')?.value_name ?? null, talle: valorDe(item.attributes, 'SIZE')?.value_name ?? null,
-      costo: d.costo, piso: d.costo ? r2(d.costo + params.packing) : null, extraPct: d.extraPct,
+      costo: d.costo, piso: d.costo ? r2(pub.pisoDe(d.costo, params)) : null, extraPct: d.extraPct,
       precioActual: actual, precioCobradoHoy: numero(item.price), precioNuevo: null, sugerido: false,
       cambioPct: null, requiereConfirmacion: false, antes: null, despues: null, error: null,
     };

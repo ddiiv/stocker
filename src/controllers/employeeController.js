@@ -6,6 +6,7 @@ const bloqueo = require('../services/bloqueoService');
 const { emailValido, soloDigitos } = require('../utils/identificadores');
 const { corteDeSesiones } = require('../utils/session');
 const sesiones = require('../services/sesionesService');
+const { alcanceDeEmpleado } = require('../services/mercadolibreRevendedorService');
 
 const sanitize = (e) => { const { passwordHash, ...s } = e.toJSON(); return s; };
 
@@ -131,9 +132,11 @@ const createEmployee = async (req, res, next) => {
     // Mismo control que en la edición: el cargo y el local tienen que ser de
     // este negocio. Acá el riesgo es heredar los permisos de un cargo ajeno.
     const relaciones = await resolverRelaciones({ roleId, locationId }, req.auth.businessId);
+    // Revendedor de ML: `mlAccountIds` = sus cuentas (validadas contra el negocio y con un cargo sin permisos de más).
+    const alcance = await alcanceDeEmpleado(req.body, req.auth.businessId);
     const e = await Employee.create({
       businessId: req.auth.businessId, nombre, apellido, email, telefono, dni, passwordHash,
-      ...relaciones,
+      ...relaciones, ...alcance,
     });
     const full = await Employee.findByPk(e.id, { include: [{ association: 'cargo' }, { association: 'local' }] });
     res.status(201).json(sanitize(full));
@@ -217,6 +220,8 @@ const updateEmployee = async (req, res, next) => {
       }
     }
     Object.assign(patch, await resolverRelaciones(req.body || {}, req.auth.businessId));
+    // Revendedor de ML: también al cambiarle sólo el cargo a uno que ya lo es.
+    Object.assign(patch, await alcanceDeEmpleado(req.body || {}, req.auth.businessId, e));
 
     if (req.body?.password) {
       patch.passwordHash = await bcrypt.hash(req.body.password, 10);
