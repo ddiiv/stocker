@@ -10,8 +10,10 @@ import {
   abrirEtiquetas, despacharVarios, sincronizarConMl,
 } from "../services/enviosService";
 import { fetchLocalesDeVenta } from "../services/employeeService";
+import { getMlCuentas } from "../services/mercadolibreService";
+import Modal from "../components/ui/Modal";
 import { useAuth } from "../context/AuthContext";
-import { canEdit } from "../utils/permissions";
+import { canEdit, canView } from "../utils/permissions";
 import { analizarError } from "../utils/errores";
 
 /*
@@ -327,6 +329,17 @@ export default function EnviosDelDiaPage() {
   }
 
   const [locales, setLocales] = useState([]);
+  /*
+   * Las cuentas de Mercado Libre, para el chip y el filtro. Se piden sólo a quien puede verlas
+   * (integraciones) y sólo se muestran con 2 o más: con una sola nada cambia.
+   */
+  const puedeVerCuentas = canView(user, "integraciones");
+  const [cuentas, setCuentas] = useState([]);
+  const [cuentaFiltro, setCuentaFiltro] = useState("");
+  // El reparto que devolvió el servidor cuando los envíos elegidos son de varias cuentas (un PDF por cuenta).
+  const [variasCuentas, setVariasCuentas] = useState(null);
+  const [cuentasListas, setCuentasListas] = useState(() => new Set());
+  const [errorCuenta, setErrorCuenta] = useState(null);
   const [jornada, setJornada] = useState(null);
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState(null);
@@ -380,8 +393,12 @@ export default function EnviosDelDiaPage() {
    * "los seleccionados" sin ver cuáles son es la peor manera de descontar
    * stock.
    */
-  useEffect(() => { setElegidos(new Set()); }, [fecha, locationId, soloFlex, dias, diasAtras, filtro]);
+  useEffect(() => { setElegidos(new Set()); }, [fecha, locationId, soloFlex, dias, diasAtras, filtro, cuentaFiltro]);
   useEffect(() => { fetchLocalesDeVenta().then(setLocales).catch(() => setLocales([])); }, []);
+  useEffect(() => {
+    if (!puedeVerCuentas) return;
+    getMlCuentas().then((r) => setCuentas(r.cuentas || [])).catch(() => setCuentas([]));
+  }, [puedeVerCuentas]);
 
   /*
    * ── La reconciliación con Mercado Libre ───────────────────────────
@@ -516,7 +533,19 @@ export default function EnviosDelDiaPage() {
    * despachado. Mandarlo de nuevo no rompe nada —el servidor es idempotente—
    * pero el resumen diría "20 despachados" cuando salieron 19.
    */
-  const paquetes = jornada?.paquetes || [];
+  /*
+   * A qué cuenta de ML es un paquete: la que dice el servidor (`mlAccountId`) y, sin cuenta (lo de antes de
+   * las cuentas múltiples), la principal. Los de otra plataforma no tienen.
+   */
+  const variasDeMl = cuentas.length > 1;
+  const nombreDeCuenta = (p) => {
+    if (p.plataforma !== "mercadolibre") return null;
+    return (cuentas.find((c) => c.id === p.mlAccountId) || cuentas[0])?.nombre || null;
+  };
+  const idDeCuenta = (p) => (p.plataforma !== "mercadolibre" ? null : (p.mlAccountId || cuentas[0]?.id));
+  const paquetes = (jornada?.paquetes || []).filter(
+    (p) => !variasDeMl || !cuentaFiltro || idDeCuenta(p) === Number(cuentaFiltro),
+  );
   const seleccionados = paquetes.filter((p) => elegidos.has(p.claveEnvio));
   const despachables = seleccionados.filter(
     (p) => (p.situacion === "para_enviar" || p.situacion === "con_faltante")
@@ -546,6 +575,21 @@ export default function EnviosDelDiaPage() {
       : new Set(paquetes.map((p) => p.claveEnvio)));
   }
 
+  /*
+   * Un PDF por cuenta: el servidor pide la etiqueta con el token del vendedor de cada venta y no los junta.
+   * Se abren desde botones (un clic cada uno) y no todos de una: el navegador bloquea las pestañas que no
+   * salen de un clic.
+   */
+  async function imprimirDeCuenta(c) {
+    setErrorCuenta(null);
+    try {
+      await abrirEtiquetas(c.envioIds, c.cuentaId);
+      setCuentasListas((prev) => new Set(prev).add(c.cuentaId));
+    } catch (e) {
+      setErrorCuenta(analizarError(e, `No se pudieron traer las etiquetas de ${c.nombre}.`));
+    }
+  }
+
   async function imprimirEtiquetas() {
     if (!conEtiqueta.length) return;
     setTrabajando("etiquetas"); setError(null); setAviso("");
@@ -557,7 +601,12 @@ export default function EnviosDelDiaPage() {
           + "seleccionados no tienen etiqueta de Mercado Libre.");
       }
     } catch (e) {
-      setError(analizarError(e, "No se pudieron traer las etiquetas."));
+      if (e.response?.status === 409 && e.response.data?.codigo === "VARIAS_CUENTAS") {
+        setCuentasListas(new Set()); setErrorCuenta(null);
+        setVariasCuentas(e.response.data.cuentas || []);
+      } else {
+        setError(analizarError(e, "No se pudieron traer las etiquetas."));
+      }
     } finally {
       setTrabajando(null);
     }
@@ -689,6 +738,16 @@ export default function EnviosDelDiaPage() {
               {locales.map((l) => <option key={l.id} value={l.id}>{l.nombre}</option>)}
             </select>
           </label>
+          {variasDeMl && (
+            <label className="block">
+              <span className="label">Cuenta de ML</span>
+              <select className="input h-9 w-52 text-sm"
+                value={cuentaFiltro} onChange={(e) => setCuentaFiltro(e.target.value)}>
+                <option value="">Todas</option>
+                {cuentas.map((c) => <option key={c.id} value={c.id}>{c.nombre}</option>)}
+              </select>
+            </label>
+          )}
           <label className="flex items-center gap-2 pb-1.5 text-sm text-ink-700">
             <input type="checkbox" checked={soloFlex} onChange={(e) => setSoloFlex(e.target.checked)} />
             Sólo los que tienen corte (Flex)
@@ -925,22 +984,22 @@ export default function EnviosDelDiaPage() {
               * Aparece sólo cuando hay algo tildado: una barra vacía arriba de
               * la lista es una fila más que leer todos los días.
               */}
-            {puedeDespachar && jornada.paquetes.length > 0 && (
+            {puedeDespachar && paquetes.length > 0 && (
               <div className="flex flex-wrap items-center gap-2 rounded-xl bg-paper-50 px-3 py-2">
                 <label className="flex cursor-pointer items-center gap-1.5 text-xs text-ink-700">
                   <input
                     type="checkbox"
-                    checked={elegidos.size > 0 && elegidos.size === jornada.paquetes.length}
+                    checked={elegidos.size > 0 && elegidos.size === paquetes.length}
                     ref={(el) => {
                       // Marca "algunos": ni todos ni ninguno. Sin esto, con tres
                       // de veinte tildados la casilla se ve igual que vacía.
                       if (el) el.indeterminate = elegidos.size > 0
-                        && elegidos.size < jornada.paquetes.length;
+                        && elegidos.size < paquetes.length;
                     }}
                     onChange={tildarTodos}
                   />
                   {elegidos.size > 0
-                    ? `${elegidos.size} de ${jornada.paquetes.length} seleccionados`
+                    ? `${elegidos.size} de ${paquetes.length} seleccionados`
                     : "Seleccionar todos"}
                 </label>
 
@@ -981,7 +1040,7 @@ export default function EnviosDelDiaPage() {
               </div>
             )}
 
-            {jornada.paquetes.map((p) => (
+            {paquetes.map((p) => (
               <Card key={p.id} className={p.estadoEnvio === "con_faltante" ? "border-brick-500/40" : ""}>
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="flex min-w-0 items-start gap-2">
@@ -1028,6 +1087,15 @@ export default function EnviosDelDiaPage() {
                     {p.envioTipo === "flex" && (
                       <span className="rounded-full bg-brass-50 px-2 py-0.5 text-[11px] font-semibold text-brass-700">
                         FLEX
+                      </span>
+                    )}
+                    {/* De qué cuenta de Mercado Libre es: sólo se dice cuando hay más de una. */}
+                    {variasDeMl && nombreDeCuenta(p) && (
+                      <span
+                        className="rounded-full bg-paper-200 px-2 py-0.5 text-[11px] font-medium text-ink-700"
+                        title="Cuenta de Mercado Libre"
+                      >
+                        {nombreDeCuenta(p)}
                       </span>
                     )}
                     {/*
@@ -1187,6 +1255,29 @@ export default function EnviosDelDiaPage() {
           </div>
         </div>
       )}
+
+      {/* Etiquetas de varias cuentas: un PDF por cuenta, con el nombre de la cuenta en cada botón. */}
+      <Modal open={Boolean(variasCuentas)} onClose={() => setVariasCuentas(null)} title="Etiquetas de varias cuentas">
+        <p className="text-sm text-ink-700">
+          Los envíos elegidos son de {variasCuentas?.length} cuentas de Mercado Libre y cada cuenta tiene su propio
+          PDF. Abrí uno por cuenta:
+        </p>
+        <AvisoError error={errorCuenta} className="mt-3" />
+        <ul className="mt-4 space-y-2">
+          {(variasCuentas || []).map((c) => (
+            <li key={c.cuentaId} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line px-3 py-2">
+              <span className="min-w-0 break-words text-sm text-ink-900">
+                {c.nombre}
+                <span className="ml-1 text-xs text-ink-500">· {c.envioIds.length} etiqueta{c.envioIds.length === 1 ? "" : "s"}</span>
+              </span>
+              <button className="btn-accent gap-1.5 px-3 py-1.5 text-xs" onClick={() => imprimirDeCuenta(c)}>
+                {cuentasListas.has(c.cuentaId) ? <Check size={13} /> : <Printer size={13} />}
+                {cuentasListas.has(c.cuentaId) ? "Abrir de nuevo" : `Etiquetas de ${c.nombre}`}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </Modal>
     </div>
   );
 }

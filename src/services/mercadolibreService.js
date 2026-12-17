@@ -1,17 +1,87 @@
-import { http } from "../lib/http";
+import { http as base } from "../lib/http";
 
+/*
+ * La cuenta de Mercado Libre con la que se opera.
+ *
+ * Un negocio puede tener varias. Casi todas las rutas de /mercadolibre aceptan
+ * `?cuentaId=` (sin él, la principal): en vez de pasarlo por cada pantalla y
+ * cada llamada, las de acá abajo lo agregan solas con la cuenta elegida en el
+ * selector. Se recuerda en el navegador: la última que se usó. `null` es la
+ * principal, así que con una sola cuenta nada cambia.
+ *
+ * Las del listado de cuentas, el estado y la conexión usan `base`: no son "de
+ * una cuenta" (o, como auth-url, `cuentaId` quiere decir otra cosa).
+ */
+const CLAVE_CUENTA = "stocker.ml.cuentaId";
+let cuentaActual = null;
+try {
+  const n = Number(globalThis.localStorage?.getItem(CLAVE_CUENTA));
+  cuentaActual = Number.isInteger(n) && n > 0 ? n : null;
+} catch { /* sin almacenamiento: queda la principal */ }
+
+export const getCuentaMl = () => cuentaActual;
+
+export function setCuentaMl(id) {
+  cuentaActual = id ? Number(id) : null;
+  try {
+    if (cuentaActual) globalThis.localStorage?.setItem(CLAVE_CUENTA, String(cuentaActual));
+    else globalThis.localStorage?.removeItem(CLAVE_CUENTA);
+  } catch { /* idem */ }
+}
+
+const conCuenta = (config = {}) => (cuentaActual
+  ? { ...config, params: { cuentaId: cuentaActual, ...config.params } }
+  : config);
+
+const http = {
+  get: (url, config) => base.get(url, conCuenta(config)),
+  post: (url, data, config) => base.post(url, data, conCuenta(config)),
+  put: (url, data, config) => base.put(url, data, conCuenta(config)),
+  patch: (url, data, config) => base.patch(url, data, conCuenta(config)),
+  delete: (url, config) => base.delete(url, conCuenta(config)),
+};
+
+/** Las cuentas conectadas y el estado de la principal (como siempre) más `cuentas` y `maximo`. */
 export async function getMlStatus() {
-  const { data } = await http.get("/mercadolibre/status");
+  const { data } = await base.get("/mercadolibre/status");
   return data;
 }
 
-export async function getMlAuthUrl() {
-  const { data } = await http.get("/mercadolibre/auth-url");
+/** Cuentas del negocio, la principal primero: { cuentas, maximo }. */
+export async function getMlCuentas() {
+  const { data } = await base.get("/mercadolibre/cuentas");
+  return data;
+}
+
+/**
+ * La URL para autorizar en ML. Con `cuentaId` reconecta esa cuenta; sin él SUMA
+ * una (409 si el negocio ya está en el tope).
+ */
+export async function getMlAuthUrl(cuentaId) {
+  const { data } = await base.get("/mercadolibre/auth-url", { params: cuentaId ? { cuentaId } : undefined });
   return data.url;
 }
 
-export async function disconnectMl() {
-  return http.delete("/mercadolibre/disconnect");
+/** Cambia etiqueta, prioridad, tipo, clientId, activa, syncActiva o colchon. Devuelve { cuenta, cuentas }. */
+export async function actualizarCuentaMl(id, cambios) {
+  const { data } = await base.patch(`/mercadolibre/cuentas/${id}`, cambios);
+  return data;
+}
+
+export async function desconectarCuentaMl(id) {
+  return base.delete(`/mercadolibre/cuentas/${id}`);
+}
+
+/** En qué cuentas se publica un producto: { asignadas, efectivas, porDefecto, maximo, cuentas }. */
+export async function getCuentasDeProductoMl(productId) {
+  const { data } = await base.get(`/mercadolibre/productos/${productId}/cuentas`);
+  return data;
+}
+
+/** Fija las cuentas del producto (hasta `maximo`; 409 con el motivo si no). Devuelve lo mismo que el GET más `avisos`. */
+export async function setCuentasDeProductoMl(productId, cuentaIds) {
+  const { data } = await base.put(`/mercadolibre/productos/${productId}/cuentas`, { cuentaIds });
+  return data;
 }
 
 /** Simula la sincronización: devuelve qué cambiaría sin tocar ML. */

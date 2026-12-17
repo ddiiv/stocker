@@ -4,9 +4,11 @@ import { ShoppingBag, Store, Globe, Truck, ArrowRight, RefreshCw, Plug } from "l
 import { PageHeader, Card } from "../../components/ui/Layout";
 import EstadoPlataforma from "../../components/plataformas/EstadoPlataforma";
 import { fetchPlataformas } from "../../services/plataformasService";
+import { getMlCuentas } from "../../services/mercadolibreService";
 import { mensajeDeError } from "../../utils/errores";
 import { haceCuanto } from "../../utils/cuenta";
 import { pestanasDePlataformas, plataforma } from "../../utils/plataformas";
+import { canView } from "../../utils/permissions";
 import { useAuth } from "../../context/AuthContext";
 
 /*
@@ -80,6 +82,17 @@ export default function ResumenPage() {
   }
   useEffect(() => { cargar(); }, []);
 
+  // Con 2 o más cuentas de ML, una tarjeta por cuenta. Sólo las pide quien puede verlas: a los demás les daría 403.
+  const puedeVerCuentas = canView(user, "integraciones");
+  const [cuentasMl, setCuentasMl] = useState([]);
+  useEffect(() => {
+    if (!puedeVerCuentas) return;
+    getMlCuentas().then((r) => setCuentasMl(r.cuentas || [])).catch(() => setCuentasMl([]));
+  }, [puedeVerCuentas]);
+  const tarjetas = TARJETAS.flatMap((t) => (
+    t.clave === "mercadolibre" && cuentasMl.length > 1 ? cuentasMl.map((cuenta) => ({ ...t, cuenta })) : [t]
+  ));
+
   // Sólo se ofrece entrar a las pestañas que el cargo puede abrir.
   const visibles = new Set(pestanasDePlataformas(user).map((t) => t.to));
 
@@ -98,11 +111,22 @@ export default function ResumenPage() {
       {error && <p className="mb-4 rounded-md bg-brick-50 px-3 py-2 text-sm text-brick-500" role="alert">{error}</p>}
 
       <div className="grid gap-4 md:grid-cols-2">
-        {TARJETAS.map(({ clave, icono: Icono, to, como }) => {
-          const p = plataforma(estado, clave);
+        {tarjetas.map(({ clave, icono: Icono, to, como: comoBase, cuenta }) => {
+          const base = plataforma(estado, clave);
+          // La tarjeta de una cuenta lleva el estado de ESA cuenta; el plan y el resto son los de la plataforma.
+          const p = cuenta && base ? {
+            ...base,
+            nombre: `${base.nombre} · ${cuenta.nombre}`,
+            conectada: cuenta.conectado,
+            estado: cuenta.conectado ? (base.incluida ? "conectada" : "fuera_de_plan") : (base.incluida ? "sin_conectar" : "requiere_plan"),
+            detalle: { cuenta: cuenta.nickname || null, ultimaSync: cuenta.ultimaSync },
+          } : base;
+          const como = cuenta
+            ? `${cuenta.principal ? "Cuenta principal" : cuenta.tipo === "revendedor" ? "Cuenta de un revendedor" : "Cuenta propia"}${cuenta.syncActiva ? "" : " · stock en pausa"}${cuenta.ultimoError ? " · con error de sincronización" : ""}.`
+            : comoBase;
           const detalle = p?.detalle || {};
           return (
-            <Card key={clave} className="flex flex-col gap-3">
+            <Card key={cuenta ? `${clave}-${cuenta.id}` : clave} className="flex flex-col gap-3">
               {/* Envuelve: "Disponible desde el Plan Pro" no entra al lado del
                   nombre en una tarjeta angosta, y cortado se lee mal. */}
               <div className="flex flex-wrap items-start justify-between gap-2">

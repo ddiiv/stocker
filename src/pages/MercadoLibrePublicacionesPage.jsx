@@ -6,6 +6,7 @@ import {
 import {
   getMlPublicaciones, setMlEstadoPublicaciones, unificarColoresPublicacionesMl, getMlPreciosEstado,
 } from "../services/mercadolibreService";
+import ConCuentaMl from "../components/mercadolibre/CuentaMl";
 import { PageHeader, Card, EmptyState } from "../components/ui/Layout";
 import { Alerta, ResultadoPorItem, $, mensajeDe } from "../components/mercadolibre/comun";
 import { DescripcionModal, NombreModal } from "../components/mercadolibre/EditarPublicaciones";
@@ -27,7 +28,12 @@ const ESTADOS = {
 // Un ítem del modelo viejo viene en varias filas (una por variación): las acciones son por ítem.
 const itemsDe = (filas) => [...new Set(filas.map((v) => v.itemId))];
 
+// Con varias cuentas de ML, el selector de arriba decide sobre cuál de ellas opera toda la pantalla.
 export default function MercadoLibrePublicacionesPage() {
+  return <ConCuentaMl><MercadoLibrePublicacionesPageContenido /></ConCuentaMl>;
+}
+
+function MercadoLibrePublicacionesPageContenido() {
   const [texto, setTexto] = useState("");
   const [filtro, setFiltro] = useState({ buscar: "", conProblemas: false, pagina: 1, fresco: false });
   const [datos, setDatos] = useState(null);

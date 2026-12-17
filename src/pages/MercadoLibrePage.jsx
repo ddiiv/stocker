@@ -1,17 +1,19 @@
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
-  RefreshCw, Link2, Unlink, AlertCircle, CheckCircle2, ExternalLink, Check,
+  RefreshCw, Link2, AlertCircle, CheckCircle2, ExternalLink, Check,
   ArrowUpDown, PackageSearch, Trash2, Plus, Store, AlertTriangle,
 } from "lucide-react";
 import {
-  getMlStatus, getMlAuthUrl, disconnectMl, previewMlSync, runMlSync,
+  getMlStatus, getMlAuthUrl, previewMlSync, runMlSync, getCuentaMl, setCuentaMl,
   getMlLocales, setMlLocales, importarPedidosMl, getMlImportEstado,
   getMlLinks, saveMlLink, deleteMlLink, getMlCobertura, republicarMl, reactivarMl,
 } from "../services/mercadolibreService";
 import { PageHeader, Card } from "../components/ui/Layout";
 import Postventa from "../components/mercadolibre/Postventa";
 import Modal from "../components/ui/Modal";
+import CuentasMl from "../components/mercadolibre/CuentasMl";
+import { SelectorCuentaMl } from "../components/mercadolibre/CuentaMl";
 
 export default function MercadoLibrePage() {
   const [params, setParams] = useSearchParams();
@@ -20,6 +22,13 @@ export default function MercadoLibrePage() {
   const [error, setError] = useState("");
   const [aviso, setAviso] = useState("");
   const [preview, setPreview] = useState(null);
+  // Con qué cuenta se opera (null = la principal) y cuál acaba de volver del OAuth.
+  const [cuentaSel, setCuentaSel] = useState(getCuentaMl);
+  const [recienConectada] = useState(() => Number(params.get("cuenta")) || null);
+  // La cuenta sobre la que opera lo de abajo (sync, posventa, vínculos): la elegida o, si no, la principal.
+  const cuentas = status?.cuentas || [];
+  const actual = cuentas.find((c) => c.id === cuentaSel) || cuentas[0] || null;
+  const conectado = Boolean(actual?.conectado);
 
   /*
    * Qué publicaciones sincronizar.
@@ -54,14 +63,21 @@ export default function MercadoLibrePage() {
     setLoading(true);
     setError("");
     try {
-      const [s, l, loc] = await Promise.all([
-        getMlStatus(),
+      const s = await getMlStatus();
+      // Una cuenta recordada que ya no existe vuelve a la principal, antes de pedir lo que depende de ella.
+      const lista = s.cuentas || [];
+      if (getCuentaMl() !== null && (lista.length < 2 || !lista.some((c) => c.id === getCuentaMl()))) {
+        setCuentaMl(null);
+        setCuentaSel(null);
+      }
+      const [l, loc] = await Promise.all([
         getMlLinks().catch(() => []),
         getMlLocales().catch(() => []),
       ]);
       setStatus(s);
       setLinks(l);
       setLocales(loc);
+      return s;
     } catch (e) {
       setError(e.response?.data?.message || "No se pudo consultar el estado de MercadoLibre");
     } finally {
@@ -74,9 +90,12 @@ export default function MercadoLibrePage() {
   // El callback de ML nos devuelve acá con ml_ok o ml_error en la URL.
   useEffect(() => {
     if (params.get("ml_ok")) {
-      setAviso("Cuenta de MercadoLibre conectada correctamente.");
-      params.delete("ml_ok"); setParams(params, { replace: true });
-      cargar();
+      params.delete("ml_ok"); params.delete("cuenta"); setParams(params, { replace: true });
+      // El callback dice qué cuenta quedó conectada: se nombra y se resalta en la lista.
+      cargar().then((s) => {
+        const c = s?.cuentas?.find((x) => x.id === recienConectada);
+        setAviso(c ? `Cuenta "${c.nombre}" conectada correctamente.` : "Cuenta de MercadoLibre conectada correctamente.");
+      });
     }
     if (params.get("ml_error")) {
       setError(`MercadoLibre rechazó la conexión: ${params.get("ml_error")}`);
@@ -93,10 +112,12 @@ export default function MercadoLibrePage() {
     }
   }
 
-  async function desconectar() {
-    if (!confirm("¿Desconectar la cuenta de MercadoLibre? Vas a tener que autorizar de nuevo para sincronizar.")) return;
-    await disconnectMl();
-    setPreview(null);
+  // Cambiar de cuenta: lo cargado (previa, vínculos, locales, posventa) era de la otra.
+  function elegirCuenta(id) {
+    setCuentaMl(id);
+    setCuentaSel(id);
+    setPreview(null); setElegidos(null); setAvanceImport(null);
+    setError(""); setAviso("");
     cargar();
   }
 
@@ -188,9 +209,9 @@ export default function MercadoLibrePage() {
         if (vivo) timer = setTimeout(mirar, 4000);
       }
     }
-    if (status?.conectado) mirar();
+    if (conectado) mirar();
     return () => { vivo = false; clearTimeout(timer); };
-  }, [status?.conectado, importando]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [actual?.id, conectado, importando]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /*
    * Despausar lo que se pausó a mano en Mercado Libre.
@@ -248,11 +269,10 @@ export default function MercadoLibrePage() {
         title="MercadoLibre"
         subtitle="Sincronizá el stock de tus publicaciones con Stocker usando el SKU"
         actions={
-          status?.conectado && (
+          conectado && (
             <>
               <Link className="btn-accent" to="/plataformas/mercadolibre/publicar"><Plus size={15} /> Publicar productos</Link>
               <Link className="btn-ghost" to="/plataformas/mercadolibre/publicaciones">Mis publicaciones</Link>
-              <button className="btn-ghost" onClick={desconectar}><Unlink size={15} /> Desconectar</button>
             </>
           )
         }
@@ -283,8 +303,8 @@ export default function MercadoLibrePage() {
         </Card>
       )}
 
-      {/* Configurada pero sin conectar */}
-      {status?.configurado && !status.conectado && (
+      {/* Configurada pero sin ninguna cuenta */}
+      {status?.configurado && cuentas.length === 0 && (
         <Card>
           <p className="font-display text-sm font-semibold text-ink-950">Conectá tu cuenta</p>
           <p className="mt-2 text-sm text-ink-600">
@@ -295,9 +315,24 @@ export default function MercadoLibrePage() {
         </Card>
       )}
 
+      {/* Las cuentas: estado de cada una, conectar otra, reconectar, pausar, editar y desconectar */}
+      {status?.configurado && cuentas.length > 0 && (
+        <CuentasMl
+          cuentas={cuentas}
+          maximo={status.maximo}
+          resaltada={recienConectada}
+          onCuentas={(lista) => setStatus((s) => ({ ...s, cuentas: lista }))}
+          onRecargar={() => { setPreview(null); cargar(); }}
+          onError={setError}
+          onAviso={setAviso}
+        />
+      )}
+
       {/* Conectada */}
-      {status?.conectado && (
+      {conectado && (
         <>
+          <SelectorCuentaMl cuentas={cuentas} value={actual.id} onChange={elegirCuenta} className="mb-4" />
+
           {/*
             * El último error de la sincronización automática.
             *
@@ -310,15 +345,15 @@ export default function MercadoLibrePage() {
             * Se muestra acá, que es la pantalla donde alguien vendría a mirar
             * si algo anda raro con Mercado Libre.
             */}
-          {status.ultimoError && (
+          {actual.ultimoError && (
             <div className="mb-5 flex items-start gap-2 rounded-md border border-brick-200 bg-brick-50 px-3 py-2.5 text-sm text-brick-700">
               <AlertTriangle size={16} className="mt-0.5 shrink-0" />
               <div>
                 <p className="font-medium">La última sincronización automática falló.</p>
-                <p className="mt-0.5 text-xs">{status.ultimoError}</p>
+                <p className="mt-0.5 text-xs">{actual.ultimoError}</p>
                 <p className="mt-1 text-xs">
                   Se reintenta sola cada 15 minutos. Si el mensaje habla del token,
-                  desconectá y volvé a autorizar la cuenta: eso no se arregla solo.
+                  reconectá la cuenta (botón «Reconectar» arriba): eso no se arregla solo.
                 </p>
               </div>
             </div>
@@ -327,17 +362,17 @@ export default function MercadoLibrePage() {
           <div className="mb-5 grid gap-4 sm:grid-cols-3">
             <Card>
               <p className="text-xs uppercase tracking-wide text-ink-600">Cuenta</p>
-              <p className="mt-2 font-display text-lg font-semibold">{status.nickname || status.mlUserId}</p>
+              <p className="mt-2 font-display text-lg font-semibold">{actual.nickname || actual.mlUserId}</p>
             </Card>
             <Card>
               <p className="text-xs uppercase tracking-wide text-ink-600">Última sincronización</p>
               <p className="mt-2 font-display text-lg font-semibold">
-                {status.ultimaSync ? new Date(status.ultimaSync).toLocaleString("es-AR") : "Nunca"}
+                {actual.ultimaSync ? new Date(actual.ultimaSync).toLocaleString("es-AR") : "Nunca"}
               </p>
             </Card>
             <Card>
               <p className="text-xs uppercase tracking-wide text-ink-600">Vínculos manuales</p>
-              <p className="mt-2 font-display text-lg font-semibold">{status.vinculosManuales || 0}</p>
+              <p className="mt-2 font-display text-lg font-semibold">{actual.vinculosManuales || 0}</p>
             </Card>
           </div>
 

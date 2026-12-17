@@ -63,13 +63,26 @@ export async function abrirPdfJornada(filtros = {}) {
  * Se abre en una pestaña en vez de bajarlo, por lo mismo que la hoja de
  * picking: bajarlo obliga a buscarlo en Descargas y esto se imprime en el acto.
  *
+ * Con varias cuentas de ML el servidor no junta los PDF: si los envíos son de más de una contesta 409
+ * `VARIAS_CUENTAS` con el reparto ({ cuentas: [{ cuentaId, nombre, envioIds }] }) y se pide uno por cuenta.
+ *
  * @param {string[]} envioIds  números de envío de ML.
+ * @param {number} [cuentaId]  la cuenta de la que son esos envíos.
  */
-export async function abrirEtiquetas(envioIds) {
-  const { data } = await http.get("/envios/etiquetas", {
-    params: { envioIds: envioIds.join(",") },
-    responseType: "blob",
-  });
+export async function abrirEtiquetas(envioIds, cuentaId) {
+  let data;
+  try {
+    ({ data } = await http.get("/envios/etiquetas", {
+      params: { envioIds: envioIds.join(","), ...(cuentaId ? { cuentaId } : {}) },
+      responseType: "blob",
+    }));
+  } catch (e) {
+    // Pedido como blob, hasta el error JSON llega como blob: se lo lee para que `response.data` sea el de siempre.
+    if (e.response?.data instanceof Blob) {
+      try { e.response.data = JSON.parse(await e.response.data.text()); } catch { /* no era JSON */ }
+    }
+    throw e;
+  }
   const url = URL.createObjectURL(data);
   window.open(url, "_blank", "noopener");
   setTimeout(() => URL.revokeObjectURL(url), 60000);

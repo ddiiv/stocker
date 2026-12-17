@@ -11,6 +11,7 @@ import {
 } from "../services/mercadolibreService";
 import { fetchProductGroups } from "../services/productService";
 import { resumenFotos, fotosDeGrupo } from "../services/fotoService";
+import ConCuentaMl from "../components/mercadolibre/CuentaMl";
 import { PageHeader, Card } from "../components/ui/Layout";
 import Modal from "../components/ui/Modal";
 import FichaMl from "../components/mercadolibre/FichaMl";
@@ -31,7 +32,12 @@ const CAMPOS = [
   ["pesoGramos", "Peso del paquete (para calcular costos)", "gramos"],
 ];
 
+// Con varias cuentas de ML, el selector de arriba decide sobre cuál de ellas opera toda la pantalla.
 export default function MercadoLibrePublicarPage() {
+  return <ConCuentaMl><MercadoLibrePublicarPageContenido /></ConCuentaMl>;
+}
+
+function MercadoLibrePublicarPageContenido() {
   const [error, setError] = useState("");
   const [aviso, setAviso] = useState("");
 
