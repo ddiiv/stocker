@@ -7,8 +7,10 @@ import {
 import {
   previewMlSync, getMlPublicarParametros, setMlPublicarParametros, vistaPreviaMlPublicar,
   validarMlPublicar, descontarMlPublicadas, unificarColoresMl, publicarMl, getMlPublicarEstado,
-  sincronizarFotosMl, getMlFotosEstado, asignarGuiasMl, getMlGuiasEstado,
+  sincronizarFotosMl, getMlFotosEstado, asignarGuiasMl, getMlGuiasEstado, getMlStock,
 } from "../services/mercadolibreService";
+import { useAuth } from "../context/AuthContext";
+import { baseMl } from "../utils/revendedor";
 import { fetchProductGroups } from "../services/productService";
 import { resumenFotos, fotosDeGrupo } from "../services/fotoService";
 import ConCuentaMl from "../components/mercadolibre/CuentaMl";
@@ -32,12 +34,26 @@ const CAMPOS = [
   ["pesoGramos", "Peso del paquete (para calcular costos)", "gramos"],
 ];
 
+/*
+ * Los productos que puede publicar el revendedor: los de su stock disponible, agrupados por SKU agrupador con la
+ * forma que devuelve fetchProductGroups (lo que usa esta pantalla: skuAgrupador y title).
+ * shortcut: una sola página de 500 variantes; con un catálogo más grande hay que afinar la búsqueda.
+ */
+async function buscarEnMiStock(texto) {
+  const r = await getMlStock({ buscar: texto.trim(), pagina: 1, porPagina: 500 });
+  const grupos = new Map();
+  r.variantes.forEach((v) => { if (v.skuAgrupador && !grupos.has(v.skuAgrupador)) grupos.set(v.skuAgrupador, { skuAgrupador: v.skuAgrupador, title: v.producto, variants: [] }); });
+  return [...grupos.values()];
+}
+
 // Con varias cuentas de ML, el selector de arriba decide sobre cuál de ellas opera toda la pantalla.
 export default function MercadoLibrePublicarPage() {
   return <ConCuentaMl><MercadoLibrePublicarPageContenido /></ConCuentaMl>;
 }
 
 function MercadoLibrePublicarPageContenido() {
+  // El revendedor no puede pedir /products (ni guardar parámetros ni fichas: son del dueño): busca en su stock.
+  const { esRevendedor } = useAuth();
   const [error, setError] = useState("");
   const [aviso, setAviso] = useState("");
 
@@ -54,7 +70,8 @@ function MercadoLibrePublicarPageContenido() {
   const [params, setParams] = useState(null);
   // De dónde salen las fotos según lo GUARDADO (null hasta que se leen los parámetros): el select edita `params`, pero las tarjetas de abajo siguen lo guardado.
   const [fuenteGuardada, setFuenteGuardada] = useState(null);
-  const stocker = fuenteGuardada === "stocker";
+  // Las fotos de Stocker se miran en /products: el revendedor no las pide.
+  const stocker = fuenteGuardada === "stocker" && !esRevendedor;
   const [fotosPorProducto, setFotosPorProducto] = useState({});
   const [guardandoParams, setGuardandoParams] = useState(false);
 
@@ -98,7 +115,7 @@ function MercadoLibrePublicarPageContenido() {
     e?.preventDefault();
     setBuscando(true); setError("");
     try {
-      const r = await fetchProductGroups({ search: busqueda });
+      const r = esRevendedor ? await buscarEnMiStock(busqueda) : await fetchProductGroups({ search: busqueda });
       setResultados(r);
       // Con fotos en Stocker, cuántas tiene cada resultado. Si falla, la lista se ve igual.
       if (stocker) {
@@ -220,8 +237,8 @@ function MercadoLibrePublicarPageContenido() {
         subtitle="Elegí productos de Stocker y publicalos de a muchos, con los datos de una publicación tuya como modelo"
         actions={
           <>
-            <Link className="btn-ghost" to="/plataformas/mercadolibre/publicaciones">Mis publicaciones</Link>
-            <Link className="btn-ghost" to="/plataformas/mercadolibre"><ArrowLeft size={15} /> Volver</Link>
+            <Link className="btn-ghost" to={`${baseMl(esRevendedor)}/publicaciones`}>Mis publicaciones</Link>
+            {!esRevendedor && <Link className="btn-ghost" to="/plataformas/mercadolibre"><ArrowLeft size={15} /> Volver</Link>}
           </>
         }
       />
@@ -314,7 +331,7 @@ function MercadoLibrePublicarPageContenido() {
         </Card>
       </div>
 
-      <details className="card mt-4 p-5">
+      {!esRevendedor && <details className="card mt-4 p-5">
         <summary className="cursor-pointer font-display text-sm font-semibold text-ink-950">Cómo se calcula el precio (parámetros)</summary>
         {params && (
           <div className="mt-4">
@@ -346,7 +363,7 @@ function MercadoLibrePublicarPageContenido() {
             <button className="btn-primary mt-4" onClick={guardarParams} disabled={guardandoParams}>Guardar parámetros</button>
           </div>
         )}
-      </details>
+      </details>}
 
       <div className="mt-4 flex flex-wrap items-center gap-2">
         <button className="btn-primary" onClick={armarPrevia} disabled={!puedePrevia || cargandoPrevia}>
@@ -441,6 +458,7 @@ function Problemas({ lista }) {
 }
 
 function Producto({ p, fuente, aj, ajustar, validacion, hayModelo, armarPrevia, ficharSucia }) {
+  const { esRevendedor } = useAuth();
   const [abierto, setAbierto] = useState(true);
   const extra = aj.extra ?? p.extraPct;
   // Las variantes se agrupan por color: cada color lleva sus fotos.
@@ -464,7 +482,8 @@ function Producto({ p, fuente, aj, ajustar, validacion, hayModelo, armarPrevia, 
       </button>
       {abierto && (
         <div className="space-y-4 border-t border-line px-4 py-4">
-          <FichaMl key={p.skuAgrupador} p={p} hayModelo={hayModelo} onGuardada={armarPrevia} onSucio={ficharSucia} />
+          {/* La ficha de ML del producto es compartida: la define el dueño (guardarla le da 403 al revendedor). */}
+          {!esRevendedor && <FichaMl key={p.skuAgrupador} p={p} hayModelo={hayModelo} onGuardada={armarPrevia} onSucio={ficharSucia} />}
           {p.problemas.length > 0 && <div><Problemas lista={p.problemas} /></div>}
           {p.avisos.map((a, i) => <p key={i} className="text-xs text-brass-600">{a}</p>)}
           {p.guia && <p className="text-xs text-ink-700">Guía de talles: "{p.guia.nombre}" — {p.guia.accion === "reusar" ? `se reusa la guía ${p.guia.chartId}` : p.guia.accion === "creada" ? `creada (${p.guia.chartId})` : "se crea al publicar"}</p>}
@@ -497,7 +516,7 @@ function Producto({ p, fuente, aj, ajustar, validacion, hayModelo, armarPrevia, 
                   ? (
                     <span className="text-xs text-brick-600">
                       Sin fotos de este color: no se puede publicar.
-                      {fuente === "stocker" && <> <Link className="underline" to={`/stock/${encodeURIComponent(p.skuAgrupador)}`}>Cargalas en Stocker</Link>.</>}
+                      {fuente === "stocker" && !esRevendedor && <> <Link className="underline" to={`/stock/${encodeURIComponent(p.skuAgrupador)}`}>Cargalas en Stocker</Link>.</>}
                     </span>
                   )
                   : vs[0].fotos.slice(0, 8).map((f) => <img key={f} src={f} alt="" loading="lazy" className="h-14 w-14 rounded object-cover" />)}

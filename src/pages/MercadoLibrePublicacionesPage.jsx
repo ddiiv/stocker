@@ -14,6 +14,8 @@ import CalculadoraMl from "../components/mercadolibre/CalculadoraMl";
 import VincularModal from "../components/mercadolibre/VincularModal";
 import { PreciosModal, AvancePrecios } from "../components/mercadolibre/PreciosTanda";
 import { enTandas } from "../utils/tandas";
+import { useAuth } from "../context/AuthContext";
+import { baseMl } from "../utils/revendedor";
 
 // El tope del servidor para una tanda de precios.
 const TOPE_TILDADAS = 200;
@@ -34,6 +36,8 @@ export default function MercadoLibrePublicacionesPage() {
 }
 
 function MercadoLibrePublicacionesPageContenido() {
+  // El revendedor no vincula SKU (buscar variantes pide /products, que no es suyo) ni vuelve al panel del dueño.
+  const { esRevendedor } = useAuth();
   const [texto, setTexto] = useState("");
   const [filtro, setFiltro] = useState({ buscar: "", conProblemas: false, pagina: 1, fresco: false });
   const [datos, setDatos] = useState(null);
@@ -148,8 +152,8 @@ function MercadoLibrePublicacionesPageContenido() {
         subtitle="Lo que tenés publicado en Mercado Libre, agrupado por producto, con sus precios y costos reales"
         actions={
           <>
-            <Link className="btn-accent" to="/plataformas/mercadolibre/publicar"><Plus size={15} /> Publicar productos</Link>
-            <Link className="btn-ghost" to="/plataformas/mercadolibre"><ArrowLeft size={15} /> Volver</Link>
+            <Link className="btn-accent" to={`${baseMl(esRevendedor)}/publicar`}><Plus size={15} /> Publicar productos</Link>
+            {!esRevendedor && <Link className="btn-ghost" to="/plataformas/mercadolibre"><ArrowLeft size={15} /> Volver</Link>}
           </>
         }
       />
@@ -205,7 +209,7 @@ function MercadoLibrePublicacionesPageContenido() {
         )}
         {datos?.grupos.map((g) => (
           <Grupo key={g.clave} g={g} tildadas={tildadas} tildar={tildar} trabado={trabado}
-            onEditar={(tipo, itemId) => setEditar({ tipo, grupo: g, itemId })} onCalcular={setCalcular} onVincular={setVinculo}
+            onEditar={(tipo, itemId) => setEditar({ tipo, grupo: g, itemId })} onCalcular={setCalcular} onVincular={esRevendedor ? null : setVinculo}
             onEstado={cambiarEstado} onUnificar={() => unificar(g)} />
         ))}
       </div>
@@ -311,6 +315,7 @@ function Grupo({ g, tildadas, tildar, trabado, onEditar, onCalcular, onVincular,
 }
 
 function Fila({ v, hermanas, tildada, tildar, trabado, onEditar, onCalcular, onVincular, onEstado }) {
+  const { esRevendedor } = useAuth();
   const [estado, clase] = ESTADOS[v.estado] || [v.estado || "Sin estado", "badge-out"];
   const distinto = v.sincroniza && !v.full && v.stockStocker != null && v.stockMl !== v.stockStocker;
   const boton = "btn-ghost !px-2.5 !py-1.5 !text-xs";
@@ -334,12 +339,12 @@ function Fila({ v, hermanas, tildada, tildar, trabado, onEditar, onCalcular, onV
         </p>
         <p className="break-words text-ink-500">
           {v.variantId
-            ? <>En Stocker: <Link className="underline" to={`/stock/${encodeURIComponent(v.productoSku)}`}>{v.productoTitulo}</Link>{v.tela ? <span className="ml-1 rounded bg-paper-200 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-ink-700">Tela {v.tela}</span> : null} {[v.colorStocker, v.talleStocker].filter(Boolean).join(" / ")}</>
+            ? <>En Stocker: {esRevendedor ? v.productoTitulo : <Link className="underline" to={`/stock/${encodeURIComponent(v.productoSku)}`}>{v.productoTitulo}</Link>}{v.tela ? <span className="ml-1 rounded bg-paper-200 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-ink-700">Tela {v.tela}</span> : null} {[v.colorStocker, v.talleStocker].filter(Boolean).join(" / ")}</>
             : <span className="text-brick-500">Sin vincular a Stocker</span>}
         </p>
       </div>
       <div className="flex w-full flex-wrap gap-1.5 pl-6 sm:w-auto sm:pl-0">
-        <button type="button" className={boton} disabled={trabado} onClick={() => onVincular(v)}><Link2 size={13} /> {v.variantId ? "SKU" : "Vincular"}</button>
+        {onVincular && <button type="button" className={boton} disabled={trabado} onClick={() => onVincular(v)}><Link2 size={13} /> {v.variantId ? "SKU" : "Vincular"}</button>}
         <button type="button" className={boton} disabled={trabado} onClick={() => onCalcular(v)}><Calculator size={13} /> Calcular</button>
         <button type="button" className={boton} disabled={trabado} onClick={() => onEditar("descripcion", v.itemId)} aria-label={`Descripción de ${v.itemId}`}><FileText size={13} /> Descripción</button>
         {v.estado === "active" && <button type="button" className={boton} disabled={trabado} onClick={() => onEstado(hermanas, "paused")}><Pause size={13} /> Pausar</button>}

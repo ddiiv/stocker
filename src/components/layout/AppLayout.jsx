@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { Outlet, useLocation } from "react-router-dom";
+import { Navigate, Outlet, useLocation } from "react-router-dom";
 import { Clock } from "lucide-react";
 import Sidebar from "./Sidebar";
 import Topbar from "./Topbar";
 import { useAuth } from "../../context/AuthContext";
+import { ENTRADA_REVENDEDOR, rutaDeRevendedor } from "../../utils/revendedor";
 
 /*
  * El título de la barra superior, por ruta.
@@ -33,6 +34,7 @@ const TITLES = {
   "/stock/packs": "Packs",
   "/stock/etiquetas": "Etiquetas",
   "/deposito": "Depósito",
+  "/envios": "Envíos del día",
   "/evento": "Evento",
   "/reposicion": "Reposición",
   "/ventas": "Ventas",
@@ -51,6 +53,11 @@ const TITLES = {
   "/cuenta/seguridad": "Seguridad",
   "/cuenta/terminos": "Términos y condiciones",
   "/soporte": "Soporte",
+  // Las del revendedor de Mercado Libre.
+  "/stock-disponible": "Stock disponible",
+  "/ml/publicar": "Publicar en Mercado Libre",
+  "/ml/publicaciones": "Mis publicaciones",
+  "/ml/postventa": "Postventa",
 };
 
 function titleFor(pathname) {
@@ -67,7 +74,9 @@ function titleFor(pathname) {
 export default function AppLayout() {
   const [menuOpen, setMenuOpen] = useState(false);
   const { pathname } = useLocation();
-  const { avisoInactividad } = useAuth();
+  const { avisoInactividad, esRevendedor } = useAuth();
+  // Al revendedor se le monta sólo lo que el backend le deja pedir; el resto vuelve a la entrada sin dibujarse.
+  const bloqueada = esRevendedor && !rutaDeRevendedor(pathname);
 
   return (
     <div className="flex h-screen overflow-hidden bg-paper-100">
@@ -82,7 +91,7 @@ export default function AppLayout() {
         )}
         <Topbar title={titleFor(pathname)} onMenuClick={() => setMenuOpen(true)} />
         <main className="flex-1 overflow-y-auto px-4 py-6 md:px-8">
-          <Outlet />
+          {bloqueada ? <Navigate to={ENTRADA_REVENDEDOR} replace /> : <Outlet />}
         </main>
       </div>
     </div>

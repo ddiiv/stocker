@@ -62,9 +62,30 @@ export async function getMlAuthUrl(cuentaId) {
   return data.url;
 }
 
-/** Cambia etiqueta, prioridad, tipo, clientId, activa, syncActiva o colchon. Devuelve { cuenta, cuentas }. */
+/**
+ * Cambia etiqueta, prioridad, tipo, clientId, activa, syncActiva o colchon. En una cuenta de revendedor, también
+ * gananciaPct y gananciaTope (null = el valor de fábrica). Devuelve { cuenta, cuentas }.
+ */
 export async function actualizarCuentaMl(id, cambios) {
   const { data } = await base.patch(`/mercadolibre/cuentas/${id}`, cambios);
+  return data;
+}
+
+/**
+ * Lo despachado de una cuenta de revendedor entre dos días (AAAA-MM-DD), a precio mayorista. Sólo del dueño.
+ * { cuenta, desde, hasta, pedidos, cantidadPedidos, unidades, total, sinPrecio, aviso }.
+ */
+export async function getLiquidacionMl(cuentaId, desde, hasta) {
+  const { data } = await base.get(`/mercadolibre/cuentas/${cuentaId}/liquidacion`, { params: { desde, hasta } });
+  return data;
+}
+
+/**
+ * Lo que la cuenta elegida puede vender, con su precio mayorista (nunca costos): { total, pagina, porPagina, variantes }.
+ * Es el stock del revendedor. Con `http` (y no `base`) para que viaje `?cuentaId=` de la cuenta elegida.
+ */
+export async function getMlStock({ buscar = "", pagina = 1, porPagina = 50 } = {}) {
+  const { data } = await http.get("/mercadolibre/stock", { params: { buscar: buscar || undefined, pagina, porPagina } });
   return data;
 }
 

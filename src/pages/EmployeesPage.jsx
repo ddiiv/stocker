@@ -8,9 +8,11 @@ import { PageHeader, EmptyState, Card } from "../components/ui/Layout";
 import EmployeeFormModal from "../components/employees/EmployeeFormModal";
 import Modal from "../components/ui/Modal";
 import { useForm } from "react-hook-form";
-import { permisosVacios, PERM_MODULES, esAdministradorTotal } from "../utils/permissions";
+import { permisosVacios, PERM_MODULES, esAdministradorTotal, canView } from "../utils/permissions";
 import PermissionsMatrix from "../components/employees/PermissionsMatrix";
 import { useAuth } from "../context/AuthContext";
+import { getMlCuentas } from "../services/mercadolibreService";
+import { NOMBRE_CARGO_REVENDEDOR, PERMISOS_REVENDEDOR } from "../utils/revendedor";
 
 export default function EmployeesPage() {
   /*
@@ -26,6 +28,9 @@ export default function EmployeesPage() {
   const [employees, setEmployees] = useState([]);
   const [locations, setLocations] = useState([]);
   const [roles, setRoles] = useState([]);
+  // Las cuentas de ML, para asignarlas a un revendedor y nombrarlas en la lista. Sólo las ve quien tiene integraciones.
+  const [cuentas, setCuentas] = useState([]);
+  const verCuentas = canView(user, "integraciones");
   const [loading, setLoading] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -36,10 +41,14 @@ export default function EmployeesPage() {
 
   async function load() {
     setLoading(true);
-    const [emps, locs, rls] = await Promise.all([fetchEmployees(), fetchPos(), fetchRoles()]);
+    const [emps, locs, rls, cts] = await Promise.all([
+      fetchEmployees(), fetchPos(), fetchRoles(),
+      verCuentas ? getMlCuentas().then((r) => r.cuentas || []).catch(() => []) : [],
+    ]);
     setEmployees(emps);
     setLocations(locs);
     setRoles(rls);
+    setCuentas(cts);
     setLoading(false);
   }
 
@@ -49,6 +58,13 @@ export default function EmployeesPage() {
     if (editing) await updateEmployee(editing.id, form);
     else await createEmployee(form);
     await load();
+  }
+
+  // El cargo de un revendedor, con el tope de permisos que acepta el servidor. Devuelve el cargo creado.
+  async function crearCargoRevendedor() {
+    const nuevo = await createRole({ nombre: NOMBRE_CARGO_REVENDEDOR, permisos: PERMISOS_REVENDEDOR });
+    await load();
+    return nuevo;
   }
 
   /*
@@ -142,7 +158,19 @@ export default function EmployeesPage() {
                       <div><p className="text-ink-900">{e.nombre} {e.apellido}</p><p className="max-w-[140px] xl:max-w-none truncate text-xs text-ink-500" title={e.email}>{e.email}</p></div>
                     </div>
                   </td>
-                  <td className="px-3 py-3 text-ink-700">{e.cargo?.nombre || "Sin cargo"}</td>
+                  <td className="px-3 py-3 text-ink-700">
+                    {e.cargo?.nombre || "Sin cargo"}
+                    {/* Con cuentas de ML asignadas sólo opera esas (ver el alta). */}
+                    {Array.isArray(e.mlAccountIds) && (
+                      <p className="mt-1 text-xs">
+                        <span className="badge badge-ok">Revendedor ML</span>{" "}
+                        <span className="text-ink-500">
+                          {e.mlAccountIds.length === 0 ? "sin cuentas"
+                            : e.mlAccountIds.map((id) => cuentas.find((c) => c.id === id)?.nombre || `cuenta ${id}`).join(", ")}
+                        </span>
+                      </p>
+                    )}
+                  </td>
                   <td className="px-3 py-3 text-ink-700">{e.local?.nombre || "—"}</td>
                   <td className="px-3 py-3 text-ink-500 text-xs">{e.ultimaConexion ? new Date(e.ultimaConexion).toLocaleString("es-AR") : "Nunca"}</td>
                   <td className="px-3 py-3">
@@ -251,7 +279,8 @@ export default function EmployeesPage() {
         </div>
       )}
 
-      <EmployeeFormModal open={modalOpen} onClose={() => setModalOpen(false)} onSave={handleSave} posList={locations} roleList={roles} employee={editing} />
+      <EmployeeFormModal open={modalOpen} onClose={() => setModalOpen(false)} onSave={handleSave} posList={locations} roleList={roles} employee={editing}
+        cuentas={cuentas} onCrearCargo={crearCargoRevendedor} />
       <NewLocationModal open={locationModal} onClose={() => { setLocationModal(false); load(); }} />
       <RoleModal open={roleModal} role={roleEditando} onClose={() => { setRoleModal(false); setRoleEditando(null); load(); }} />
       <SessionsModal employee={sessionsFor} onClose={() => setSessionsFor(null)} />

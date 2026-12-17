@@ -5,13 +5,22 @@ import PasswordStrength from "../ui/PasswordStrength";
 import { evaluatePassword } from "../../utils/passwordPolicy";
 import { permisosVacios } from "../../utils/permissions";
 import PermissionsMatrix from "./PermissionsMatrix";
+import { NOMBRE_CARGO_REVENDEDOR, esCargoRevendedor } from "../../utils/revendedor";
 
 const emptyPermisos = permisosVacios;
 
 const emptyForm = { nombre: "", apellido: "", email: "", telefono: "", dni: "", roleId: "", locationId: "", password: "" };
 
-export default function EmployeeFormModal({ open, onClose, onSave, posList = [], roleList = [], employee }) {
+/*
+ * `cuentas` son las de Mercado Libre del negocio (vacío si quien edita no ve integraciones) y `onCrearCargo` crea el
+ * cargo de revendedor y devuelve el cargo nuevo: son lo que hace falta para marcar a un empleado como revendedor.
+ */
+export default function EmployeeFormModal({ open, onClose, onSave, posList = [], roleList = [], employee, cuentas = [], onCrearCargo }) {
   const [form, setForm] = useState(emptyForm);
+  // Revendedor de ML: sólo opera las cuentas tildadas (el backend lo llama `mlAccountIds`; null = todas, como siempre).
+  const [esRev, setEsRev] = useState(false);
+  const [cuentasSel, setCuentasSel] = useState([]);
+  const [creandoCargo, setCreandoCargo] = useState(false);
   const [permisos, setPermisos] = useState(emptyPermisos());
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -21,11 +30,32 @@ export default function EmployeeFormModal({ open, onClose, onSave, posList = [],
     if (open) {
       setForm(employee ? { nombre: employee.nombre, apellido: employee.apellido, email: employee.email, telefono: employee.telefono || "", dni: employee.dni || "", roleId: employee.roleId || "", locationId: employee.locationId || "", password: "" } : emptyForm);
       setPermisos(employee?.cargo?.permisos || emptyPermisos());
+      setEsRev(Array.isArray(employee?.mlAccountIds));
+      setCuentasSel(Array.isArray(employee?.mlAccountIds) ? employee.mlAccountIds : []);
       setError("");
     }
   }, [open, employee]);
 
   function set(k, v) { setForm((f) => ({ ...f, [k]: v })); }
+
+  const alternarCuenta = (id) => setCuentasSel((l) => (l.includes(id) ? l.filter((x) => x !== id) : [...l, id]));
+  // Las de tipo revendedor primero: es el caso de uso. Las propias también se pueden dar, por si hace falta.
+  const cuentasOrdenadas = [...cuentas].sort((a, b) => (b.tipo === "revendedor") - (a.tipo === "revendedor"));
+  const cargoElegido = roleList.find((r) => String(r.id) === String(form.roleId));
+  const cargoRevendedor = roleList.find((r) => esCargoRevendedor(r.permisos));
+
+  // Usa el cargo de revendedor que ya existe o, si no hay, lo crea.
+  async function usarCargoRevendedor() {
+    setError("");
+    if (cargoRevendedor) return set("roleId", cargoRevendedor.id);
+    setCreandoCargo(true);
+    try {
+      const nuevo = await onCrearCargo();
+      set("roleId", nuevo.id);
+    } catch (err) {
+      setError(err.response?.data?.message || "No se pudo crear el cargo.");
+    } finally { setCreandoCargo(false); }
+  }
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -41,10 +71,15 @@ export default function EmployeeFormModal({ open, onClose, onSave, posList = [],
       return setError("La contraseña no cumple los requisitos.");
     if (isEdit && form.password && !evaluatePassword(form.password).valid)
       return setError("La contraseña nueva no cumple los requisitos.");
+    if (esRev && !cuentasSel.length) return setError("Elegí al menos una cuenta de Mercado Libre para el revendedor.");
+    if (esRev && !form.roleId) return setError("El revendedor necesita un cargo: usá el botón para crear o elegir el de revendedor.");
     setSaving(true);
     try {
       // No enviamos password vacío al editar (evita hash null)
       const payload = { ...form, permisos };
+      // Destildarlo en un revendedor ya existente le devuelve el alcance de siempre (null = todas las cuentas).
+      if (esRev) payload.mlAccountIds = cuentasSel;
+      else if (Array.isArray(employee?.mlAccountIds)) payload.mlAccountIds = null;
       if (isEdit && !payload.password) delete payload.password;
       await onSave(payload);
       onClose();
@@ -100,6 +135,59 @@ export default function EmployeeFormModal({ open, onClose, onSave, posList = [],
               {posList.map((p) => <option key={p.id} value={p.id}>{p.nombre}</option>)}
             </select>
           </div>
+        </div>
+
+        <div className="rounded-md border border-line bg-paper-100 p-3">
+          <label className="flex items-start gap-2 text-sm text-ink-800">
+            <input type="checkbox" className="mt-1" checked={esRev} onChange={(e) => setEsRev(e.target.checked)} />
+            <span>
+              Es revendedor de Mercado Libre
+              <span className="block text-xs text-ink-500">
+                Sólo ve y opera las cuentas que tildes: publicar, publicaciones, postventa, envíos del día y su stock
+                disponible. Nada más del negocio (ventas, caja, clientes, costos).
+              </span>
+            </span>
+          </label>
+          {esRev && (
+            <div className="mt-3 space-y-3">
+              {cuentasOrdenadas.length === 0 ? (
+                <p className="text-xs text-brass-700">
+                  No hay cuentas de Mercado Libre para elegir. Conectalas en Plataformas → Mercado Libre
+                  (hace falta el permiso de integraciones para verlas acá).
+                </p>
+              ) : (
+                <fieldset>
+                  <legend className="label mb-1">Cuentas que puede operar *</legend>
+                  <ul className="space-y-1">
+                    {cuentasOrdenadas.map((c) => (
+                      <li key={c.id}>
+                        <label className="flex items-center gap-2 text-sm text-ink-800">
+                          <input type="checkbox" checked={cuentasSel.includes(c.id)} onChange={() => alternarCuenta(c.id)} />
+                          {c.nombre}
+                          <span className="badge bg-paper-200 text-ink-700">{c.tipo === "revendedor" ? "Revendedor" : "Propia"}</span>
+                        </label>
+                      </li>
+                    ))}
+                  </ul>
+                </fieldset>
+              )}
+              <div className="text-xs text-ink-600">
+                <p>
+                  Su cargo tiene que ser el de revendedor: Stock sólo ver, Integraciones ver y editar y todo lo demás sin
+                  acceso. Con permisos de más el servidor rechaza el alta.
+                </p>
+                {esCargoRevendedor(cargoElegido?.permisos) ? (
+                  <p className="mt-1 font-medium text-teal-700">Cargo elegido: «{cargoElegido.nombre}», el adecuado.</p>
+                ) : (
+                  <button type="button" className="btn-ghost mt-1.5 px-2 py-1 text-xs" onClick={usarCargoRevendedor} disabled={creandoCargo}>
+                    {creandoCargo ? "Creando…"
+                      : cargoRevendedor ? `Usar el cargo «${cargoRevendedor.nombre}»`
+                        : `Crear el cargo «${NOMBRE_CARGO_REVENDEDOR}» y usarlo`}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         <div>

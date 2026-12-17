@@ -1,11 +1,14 @@
 import { useEffect, useState } from "react";
-import { Link2, Plus, Pause, Play, Pencil, Unlink } from "lucide-react";
+import { Link2, Plus, Pause, Play, Pencil, Unlink, Receipt } from "lucide-react";
 import {
   getMlAuthUrl, actualizarCuentaMl, desconectarCuentaMl, getCuentaMl, setCuentaMl,
 } from "../../services/mercadolibreService";
 import { Card } from "../ui/Layout";
 import Modal from "../ui/Modal";
 import { haceCuanto } from "../../utils/cuenta";
+import { GANANCIA_PCT_FABRICA, GANANCIA_TOPE_FABRICA, netoRevendedor } from "../../utils/liquidacion";
+import LiquidacionMl from "./LiquidacionMl";
+import { $ } from "./comun";
 
 const cuando = (f) => (f ? haceCuanto(f) : "nunca");
 const msg = (e, base) => e.response?.data?.message || base;
@@ -17,6 +20,7 @@ const msg = (e, base) => e.response?.data?.message || base;
  */
 export default function CuentasMl({ cuentas, maximo, resaltada, onCuentas, onRecargar, onError, onAviso }) {
   const [editando, setEditando] = useState(null);
+  const [liquidando, setLiquidando] = useState(null);
   const [ocupada, setOcupada] = useState(null);
   const enTope = Boolean(maximo) && cuentas.length >= maximo;
 
@@ -106,6 +110,11 @@ export default function CuentasMl({ cuentas, maximo, resaltada, onCuentas, onRec
                 <button className="btn-ghost gap-1 px-2 py-1 text-xs" onClick={() => setEditando(c)}>
                   <Pencil size={13} /> Editar
                 </button>
+                {c.tipo === "revendedor" && (
+                  <button className="btn-ghost gap-1 px-2 py-1 text-xs" onClick={() => setLiquidando(c)}>
+                    <Receipt size={13} /> Liquidación
+                  </button>
+                )}
                 <button className="btn-ghost gap-1 px-2 py-1 text-xs" onClick={() => pausar(c)} disabled={ocupada === c.id}>
                   {c.syncActiva ? <><Pause size={13} /> Pausar stock</> : <><Play size={13} /> Reanudar stock</>}
                 </button>
@@ -124,6 +133,7 @@ export default function CuentasMl({ cuentas, maximo, resaltada, onCuentas, onRec
         ))}
       </ul>
 
+      <LiquidacionMl cuenta={liquidando} onClose={() => setLiquidando(null)} />
       <EditarCuentaModal
         cuenta={editando}
         onClose={() => setEditando(null)}
@@ -147,6 +157,9 @@ function EditarCuentaModal({ cuenta, onClose, onGuardada }) {
       colchon: cuenta.colchon ?? "",
       tipo: cuenta.tipo,
       activa: cuenta.activa,
+      // El servidor manda el valor que rige; si es el de fábrica queda vacío (se ve en el placeholder y sigue la fábrica).
+      gananciaPct: cuenta.gananciaPct == null || cuenta.gananciaPct === GANANCIA_PCT_FABRICA ? "" : cuenta.gananciaPct,
+      gananciaTope: cuenta.gananciaTope == null || cuenta.gananciaTope === GANANCIA_TOPE_FABRICA ? "" : cuenta.gananciaTope,
     });
     setErr("");
   }, [cuenta]);
@@ -156,6 +169,11 @@ function EditarCuentaModal({ cuenta, onClose, onGuardada }) {
     setGuardando(true); setErr("");
     const cambios = { etiqueta: form.etiqueta, prioridad: Number(form.prioridad), tipo: form.tipo, activa: form.activa };
     if (form.colchon !== "" && form.colchon !== null) cambios.colchon = Number(form.colchon);
+    // Vacío = el valor de fábrica (null). Sólo en un revendedor: en una propia no se manda.
+    if (form.tipo === "revendedor") {
+      cambios.gananciaPct = form.gananciaPct === "" ? null : Number(form.gananciaPct);
+      cambios.gananciaTope = form.gananciaTope === "" ? null : Number(form.gananciaTope);
+    }
     try {
       const r = await actualizarCuentaMl(cuenta.id, cambios);
       onGuardada(r.cuentas);
@@ -195,6 +213,31 @@ function EditarCuentaModal({ cuenta, onClose, onGuardada }) {
             <option value="revendedor">De un revendedor</option>
           </select>
         </div>
+        {form.tipo === "revendedor" && (
+          <div className="space-y-3 rounded-md border border-line bg-paper-100 p-3">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label className="label" htmlFor="ml-ganancia-pct">Ganancia (%)</label>
+                <input id="ml-ganancia-pct" type="number" min={0} max={1000} step="any" className="input" value={form.gananciaPct ?? ""}
+                  onChange={(e) => setForm({ ...form, gananciaPct: e.target.value })} placeholder={String(GANANCIA_PCT_FABRICA)} />
+              </div>
+              <div>
+                <label className="label" htmlFor="ml-ganancia-tope">Tope por prenda ($)</label>
+                <input id="ml-ganancia-tope" type="number" min={0} max={10000000} step="any" className="input" value={form.gananciaTope ?? ""}
+                  onChange={(e) => setForm({ ...form, gananciaTope: e.target.value })} placeholder={String(GANANCIA_TOPE_FABRICA)} />
+              </div>
+            </div>
+            <p className="text-xs text-ink-600">
+              Su precio parte del mayorista: le queda el mayorista más el menor entre el porcentaje y el tope, por prenda.
+              {" "}Mayorista {$(10000)} → {$(netoRevendedor(10000, form.gananciaPct, form.gananciaTope))};
+              {" "}mayorista {$(60000)} → {$(netoRevendedor(60000, form.gananciaPct, form.gananciaTope))}
+              {" "}(antes de las comisiones de ML, que el precio publicado suma aparte).
+            </p>
+            <button type="button" className="btn-ghost px-2 py-1 text-xs" onClick={() => setForm({ ...form, gananciaPct: "", gananciaTope: "" })}>
+              Restablecer a {GANANCIA_PCT_FABRICA} % y {$(GANANCIA_TOPE_FABRICA)}
+            </button>
+          </div>
+        )}
         <label className="flex items-start gap-2 text-sm text-ink-700">
           <input type="checkbox" className="mt-1" checked={Boolean(form.activa)} onChange={(e) => setForm({ ...form, activa: e.target.checked })} />
           <span>

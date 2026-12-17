@@ -298,8 +298,10 @@ function Articulo({ item }) {
 }
 
 export default function EnviosDelDiaPage() {
-  const { user } = useAuth();
+  const { user, esRevendedor } = useAuth();
   const puedeDespachar = canEdit(user, "stock");
+  // El revendedor (stock "ver") no despacha ni descuenta, pero sí arma tandas para imprimir las etiquetas de sus envíos.
+  const puedeElegir = puedeDespachar || esRevendedor;
 
   const [fecha, setFecha] = useState(hoyISO());
   const [locationId, setLocationId] = useState("");
@@ -394,7 +396,8 @@ export default function EnviosDelDiaPage() {
    * stock.
    */
   useEffect(() => { setElegidos(new Set()); }, [fecha, locationId, soloFlex, dias, diasAtras, filtro, cuentaFiltro]);
-  useEffect(() => { fetchLocalesDeVenta().then(setLocales).catch(() => setLocales([])); }, []);
+  // El revendedor no ve locales (GET /locations es del negocio y le da 403): sin filtro por local.
+  useEffect(() => { if (!esRevendedor) fetchLocalesDeVenta().then(setLocales).catch(() => setLocales([])); }, [esRevendedor]);
   useEffect(() => {
     if (!puedeVerCuentas) return;
     getMlCuentas().then((r) => setCuentas(r.cuentas || [])).catch(() => setCuentas([]));
@@ -730,14 +733,16 @@ export default function EnviosDelDiaPage() {
             <input type="date" className="input h-9 w-40 text-sm"
               value={fecha} onChange={(e) => setFecha(e.target.value)} />
           </label>
-          <label className="block">
-            <span className="label">Local</span>
-            <select className="input h-9 w-52 text-sm"
-              value={locationId} onChange={(e) => setLocationId(e.target.value)}>
-              <option value="">Todos</option>
-              {locales.map((l) => <option key={l.id} value={l.id}>{l.nombre}</option>)}
-            </select>
-          </label>
+          {!esRevendedor && (
+            <label className="block">
+              <span className="label">Local</span>
+              <select className="input h-9 w-52 text-sm"
+                value={locationId} onChange={(e) => setLocationId(e.target.value)}>
+                <option value="">Todos</option>
+                {locales.map((l) => <option key={l.id} value={l.id}>{l.nombre}</option>)}
+              </select>
+            </label>
+          )}
           {variasDeMl && (
             <label className="block">
               <span className="label">Cuenta de ML</span>
@@ -984,7 +989,7 @@ export default function EnviosDelDiaPage() {
               * Aparece sólo cuando hay algo tildado: una barra vacía arriba de
               * la lista es una fila más que leer todos los días.
               */}
-            {puedeDespachar && paquetes.length > 0 && (
+            {puedeElegir && paquetes.length > 0 && (
               <div className="flex flex-wrap items-center gap-2 rounded-xl bg-paper-50 px-3 py-2">
                 <label className="flex cursor-pointer items-center gap-1.5 text-xs text-ink-700">
                   <input
@@ -1018,16 +1023,18 @@ export default function EnviosDelDiaPage() {
                         ? "Abriendo…"
                         : `Etiquetas (${conEtiqueta.length})`}
                     </button>
-                    <button
-                      className="btn-accent gap-1.5 px-3 py-1.5 text-xs"
-                      onClick={despacharTanda}
-                      disabled={trabajando !== null || despachables.length === 0}
-                    >
-                      <PackageCheck size={13} />
-                      {trabajando === "tanda"
-                        ? "Despachando…"
-                        : `Despachar ${despachables.length}`}
-                    </button>
+                    {puedeDespachar && (
+                      <button
+                        className="btn-accent gap-1.5 px-3 py-1.5 text-xs"
+                        onClick={despacharTanda}
+                        disabled={trabajando !== null || despachables.length === 0}
+                      >
+                        <PackageCheck size={13} />
+                        {trabajando === "tanda"
+                          ? "Despachando…"
+                          : `Despachar ${despachables.length}`}
+                      </button>
+                    )}
                     <button
                       className="btn-ghost px-2 py-1.5 text-xs"
                       onClick={() => setElegidos(new Set())}
@@ -1044,7 +1051,7 @@ export default function EnviosDelDiaPage() {
               <Card key={p.id} className={p.estadoEnvio === "con_faltante" ? "border-brick-500/40" : ""}>
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="flex min-w-0 items-start gap-2">
-                    {puedeDespachar && (
+                    {puedeElegir && (
                       <input
                         type="checkbox"
                         className="mt-1 shrink-0"

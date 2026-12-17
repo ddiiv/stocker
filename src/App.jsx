@@ -51,6 +51,9 @@ const TelasPage = lazy(() => import("./pages/TelasPage"));
 const MercadoLibrePage = lazy(() => import("./pages/MercadoLibrePage"));
 const MercadoLibrePublicarPage = lazy(() => import("./pages/MercadoLibrePublicarPage"));
 const MercadoLibrePublicacionesPage = lazy(() => import("./pages/MercadoLibrePublicacionesPage"));
+// Las del revendedor de Mercado Libre (ver utils/revendedor.js): su stock y la posventa sola, sin el panel del dueño.
+const StockDisponiblePage = lazy(() => import("./pages/StockDisponiblePage"));
+const PostventaRevendedorPage = lazy(() => import("./pages/PostventaRevendedorPage"));
 const SalesTimelinePage = lazy(() => import("./pages/SalesTimelinePage"));
 const ProductMetricsPage = lazy(() => import("./pages/ProductMetricsPage"));
 const StockMovementsPage = lazy(() => import("./pages/StockMovementsPage"));
@@ -120,6 +123,11 @@ export default function App() {
             <Route path="/evento"                       element={<PermissionRoute permission="stock"><EventoPage /></PermissionRoute>} />
             <Route path="/deposito"                     element={<PermissionRoute permission="deposito"><DepositoPage /></PermissionRoute>} />
             <Route path="/reposicion"                   element={<PermissionRoute permission="reposicion"><ReposicionPage /></PermissionRoute>} />
+            {/* El revendedor de ML no entra a Plataformas (resumen, tienda, panel): usa estas, con su menú propio. */}
+            <Route path="/stock-disponible"             element={<PermissionRoute permission="integraciones"><StockDisponiblePage /></PermissionRoute>} />
+            <Route path="/ml/publicar"                  element={<PermissionRoute permission="integraciones"><MercadoLibrePublicarPage /></PermissionRoute>} />
+            <Route path="/ml/publicaciones"             element={<PermissionRoute permission="integraciones"><MercadoLibrePublicacionesPage /></PermissionRoute>} />
+            <Route path="/ml/postventa"                 element={<PermissionRoute permission="integraciones"><PostventaRevendedorPage /></PermissionRoute>} />
             {/* Se mudó a Plataformas → Mayoristas. La dirección vieja sigue andando. */}
             <Route path="/pedidos-mayoristas"           element={<RedirigirRutaVieja />} />
             <Route path="/envios"                       element={<PermissionRoute permission="stock"><EnviosDelDiaPage /></PermissionRoute>} />

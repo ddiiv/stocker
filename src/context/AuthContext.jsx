@@ -120,6 +120,9 @@ export function AuthProvider({ children }) {
       employee: session?.type === "employee" ? session : null,
       // Nombre y CUIT del negocio, sin importar con qué rol se entró.
       negocio: session?.negocio || null,
+      // Empleado con cuentas de ML asignadas (`mlAccountIds` lista, no null): el revendedor. El back le cierra casi
+      // todo (config/alcanceRevendedor); la UI no tiene que pedirle nada fuera de esa lista.
+      esRevendedor: session?.type === "employee" && Array.isArray(session.mlAccountIds),
       login, employeeLogin, register, logout,
       avisoInactividad,               // segundos restantes, o null
       motivoCierre,                   // "?motivo=…" para el login, o ""

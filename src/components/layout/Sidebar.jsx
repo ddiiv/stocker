@@ -19,6 +19,9 @@ import {
   LifeBuoy,
   Tag,
   Settings,
+  Upload,
+  List,
+  MessageSquare,
 } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
 import { canView, esAdministradorTotal } from "../../utils/permissions";
@@ -125,8 +128,35 @@ const GRUPOS = [
   },
 ];
 
+/*
+ * El menú del revendedor de Mercado Libre: sólo lo que el backend le deja abrir (ver utils/revendedor.js).
+ * Todo `siempre`: no pasa por permisos de cargo (el suyo es stock "ver" + integraciones, que en el menú común le
+ * abriría Depósito y Reposición) sino por ser revendedor.
+ */
+const GRUPOS_REVENDEDOR = [
+  {
+    titulo: "Mercado Libre",
+    items: [
+      { to: "/ml/publicar",      label: "Publicar",      icon: Upload,        siempre: true },
+      { to: "/ml/publicaciones", label: "Publicaciones", icon: List,          siempre: true },
+      { to: "/ml/postventa",     label: "Postventa",     icon: MessageSquare, siempre: true },
+    ],
+  },
+  {
+    titulo: "Mercadería",
+    items: [
+      { to: "/envios",           label: "Envíos del día",   icon: PackageCheck, siempre: true },
+      { to: "/stock-disponible", label: "Stock disponible", icon: Boxes,        siempre: true },
+    ],
+  },
+  {
+    titulo: "Cuenta",
+    items: [{ to: "/cuenta/sesiones", label: "Mis sesiones", icon: Settings, siempre: true }],
+  },
+];
+
 export default function Sidebar({ open, onClose }) {
-  const { user } = useAuth();
+  const { user, esRevendedor } = useAuth();
   const { pathname } = useLocation();
 
   // La sesión del empleado no trae `employeeId` sino `id` y `type: "employee"`,
@@ -146,7 +176,7 @@ export default function Sidebar({ open, onClose }) {
    * "Mercadería": dejar el título solo, sin renglones debajo, parece una parte
    * del sistema que se rompió.
    */
-  const grupos = GRUPOS
+  const grupos = (esRevendedor ? GRUPOS_REVENDEDOR : GRUPOS)
     .map((g) => ({ ...g, items: g.items.filter(puedeVer) }))
     .filter((g) => g.items.length > 0);
 
