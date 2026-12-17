@@ -33,6 +33,7 @@ const mlPedidos = require('./mercadolibrePedidosService');
 const mlPublicar = require('./mercadolibrePublicarService');
 const cola = require('./colaVentasOnlineService');
 const planes = require('./planService');
+const { Op } = require('sequelize');
 const { MercadoLibreAccount } = require('../models');
 const { log } = require('../utils/logger');
 
@@ -73,7 +74,11 @@ async function barrerStockMl() {
    * Sólo cuentas con refresh token: sin él la renovación no puede funcionar y
    * el barrido escribiría el mismo error cada quince minutos para siempre.
    */
-  const cuentas = await MercadoLibreAccount.findAll({ where: { syncActiva: true } });
+  // Una tarea por cuenta de ML (un negocio puede tener varias, de a una por vez, la principal primero).
+  const cuentas = await MercadoLibreAccount.findAll({
+    where: { syncActiva: true, activa: { [Op.ne]: false } },
+    order: [['businessId', 'ASC'], ['prioridad', 'ASC'], ['id', 'ASC']],
+  });
   const conectadas = cuentas.filter((c) => c.refreshToken);
 
   let actualizados = 0;
@@ -90,9 +95,9 @@ async function barrerStockMl() {
     if (tocanDescuentos) {
       try {
         const d = await mlPublicar.renovarDescuentos(cuenta);
-        if (d.renovados || d.fallaron) log.info('ml-descuentos', 'barrido periódico', { businessId: cuenta.businessId, ...d });
+        if (d.renovados || d.fallaron) log.info('ml-descuentos', 'barrido periódico', { businessId: cuenta.businessId, cuenta: cuenta.id, ...d });
       } catch (e) {
-        log.warn('ml-descuentos', 'la renovación de descuentos falló', { businessId: cuenta.businessId, motivo: e.message?.slice(0, 200) });
+        log.warn('ml-descuentos', 'la renovación de descuentos falló', { businessId: cuenta.businessId, cuenta: cuenta.id, motivo: e.message?.slice(0, 200) });
       }
     }
 
@@ -132,7 +137,7 @@ async function barrerStockMl() {
      * hasta que alguien abriera Envíos del Día.
      */
     try {
-      const envios = await mlPedidos.reconciliarEnvios(cuenta.businessId);
+      const envios = await mlPedidos.reconciliarEnvios(cuenta.businessId, { cuentaId: cuenta.id });
       if (!envios.omitido) {
         enviosCambiados += Object.values(envios.cambios || {}).reduce((n, x) => n + (Number(x) || 0), 0);
       }
@@ -143,7 +148,7 @@ async function barrerStockMl() {
     }
 
     try {
-      const r = await ml.sincronizarStock(cuenta.businessId);
+      const r = await ml.sincronizarStock(cuenta.businessId, { cuentaId: cuenta.id });
       actualizados += r.resumen?.actualizados || 0;
       if (r.resumen?.actualizados) {
         log.info('mercadolibre', 'barrido periódico', {

@@ -79,6 +79,8 @@ async function estadoDePlataformas(businessId) {
     Business.findByPk(businessId, { attributes: ['id', 'nombreNegocio', 'featuresHeredadas'] }),
     MercadoLibreAccount.findOne({
       where: { businessId },
+      // La principal (un negocio puede tener varias cuentas de ML; ésta es la que resume la tarjeta).
+      order: [['prioridad', 'ASC'], ['id', 'ASC']],
       // refreshToken se pide sólo para saber si hay; no sale de esta función.
       attributes: ['id', 'nickname', 'refreshToken', 'ultimaSync', 'ultimoError'],
     }),

@@ -1,0 +1,238 @@
+/*
+ * Las cuentas de Mercado Libre de un negocio.
+ *
+ * Un negocio puede tener varias (la propia más otras propias o las de un revendedor que vende sobre el mismo
+ * stock). Todo el código de ML que antes hacía `findOne({ businessId })` pide la cuenta acá: sin `cuentaId` es la
+ * PRINCIPAL (prioridad más baja, y a igual prioridad la más vieja), así que con una sola cuenta nada cambia.
+ *
+ * Vive aparte de mercadolibreService para que lo usen los modelos de stock (qué se publica en cada cuenta) sin
+ * dar la vuelta por el cliente HTTP de ML. No habla con ML: sólo lee y escribe la base.
+ */
+
+const { Op, TableHints } = require('sequelize');
+const {
+  db, MercadoLibreAccount, MercadoLibreLink, MercadoLibreGuia, MercadoLibreMensaje, MercadoLibreReclamo,
+  PedidoPlataforma, ProductoCuentaMl, Product, ProductVariant,
+} = require('../models');
+const { log } = require('../utils/logger');
+
+// Decididos por el dueño (2026-12-16). Son constantes y no un plan: si cambian, se cambian acá.
+const MAX_CUENTAS_NEGOCIO = 5;
+const MAX_CUENTAS_PRODUCTO = 3;
+
+const ORDEN = [['prioridad', 'ASC'], ['id', 'ASC']];
+const error = (status, mensaje) => Object.assign(new Error(mensaje), { status });
+
+/** Las cuentas del negocio, la principal primero. */
+function cuentasDelNegocio(businessId, { soloActivas = false } = {}) {
+  const where = { businessId };
+  if (soloActivas) where.activa = { [Op.ne]: false };
+  return MercadoLibreAccount.findAll({ where, order: ORDEN });
+}
+
+/** La principal: prioridad 1 (la más baja) y, a igual prioridad, la más vieja. Null si no hay ninguna. */
+function cuentaPrincipal(businessId) {
+  return MercadoLibreAccount.findOne({ where: { businessId }, order: ORDEN });
+}
+
+/*
+ * La cuenta pedida, o la principal si no se pide ninguna.
+ *
+ * Una cuenta que no es de este negocio es un 404 y no un "no hay": la ruta recibe el id del navegador, y
+ * contestar distinto según exista en otro negocio le diría a un negocio qué ids usa otro.
+ * Null si el negocio no tiene ninguna cuenta (quien llama decide el mensaje).
+ */
+async function cuentaDe(businessId, cuentaId = null) {
+  if (cuentaId === null || cuentaId === undefined || cuentaId === '') return cuentaPrincipal(businessId);
+  const id = Number(cuentaId);
+  const cuenta = Number.isInteger(id) && id > 0
+    ? await MercadoLibreAccount.findOne({ where: { id, businessId } })
+    : null;
+  if (!cuenta) throw error(404, 'Esa cuenta de Mercado Libre no existe en tu negocio.');
+  return cuenta;
+}
+
+/** La cuenta que pide una ruta: `?cuentaId=` (validada contra el negocio de la sesión) o la principal. */
+function cuentaDePedido(req) {
+  return cuentaDe(req.auth.businessId, req.query?.cuentaId ?? null);
+}
+
+async function esPrincipal(cuenta) {
+  const p = await cuentaPrincipal(cuenta.businessId);
+  return Boolean(p) && p.id === cuenta.id;
+}
+
+/*
+ * El filtro de lo que es de una cuenta, para links, guías, mensajes, reclamos y pedidos.
+ *
+ * Lo que quedó sin cuenta (nulo) es de la principal: así lo anterior a las cuentas múltiples sigue siendo de
+ * "la cuenta" aunque el relleno del arranque no haya pasado todavía.
+ */
+async function filtroDeCuenta(cuenta, campo = 'mlAccountId') {
+  return { [campo]: (await esPrincipal(cuenta)) ? { [Op.or]: [cuenta.id, null] } : cuenta.id };
+}
+
+const nombreDe = (cuenta) => cuenta.etiqueta || cuenta.nickname || `cuenta ${cuenta.id}`;
+
+function configDe(cuenta) {
+  try { return JSON.parse(cuenta?.publicarConfig || '{}') || {}; } catch { return {}; }
+}
+
+/*
+ * Cuántas unidades se le guardan a la principal antes de ofrecerlas en esta cuenta. La principal publica todo
+ * lo disponible (0) y las demás dejan 1: la última unidad sólo se ofrece donde gana el dueño.
+ */
+async function colchonDe(cuenta) {
+  const crudo = configDe(cuenta).colchon;
+  const guardado = crudo === null || crudo === undefined || crudo === '' ? NaN : Number(crudo);
+  if (Number.isFinite(guardado) && guardado >= 0) return Math.trunc(guardado);
+  return (await esPrincipal(cuenta)) ? 0 : 1;
+}
+
+// ── Qué producto va a qué cuenta ──────────────────────────────────
+
+/*
+ * Una función que dice si un producto se publica en esta cuenta.
+ *
+ * Sin asignaciones, el producto va sólo a la principal (así el catálogo de antes sigue igual); con asignaciones,
+ * a las asignadas. Una sola lectura por llamada: el filtro se aplica sobre cientos de variantes.
+ */
+async function productosDeLaCuenta(cuenta) {
+  if (!cuenta) return () => true;
+  const filas = await ProductoCuentaMl.findAll({ where: { businessId: cuenta.businessId }, attributes: ['productId', 'mlAccountId'] });
+  const conAsignacion = new Set(filas.map((f) => f.productId));
+  const propios = new Set(filas.filter((f) => f.mlAccountId === cuenta.id).map((f) => f.productId));
+  const principal = await esPrincipal(cuenta);
+  return (productId) => propios.has(productId) || (principal && !conAsignacion.has(productId));
+}
+
+/** Los ids de cuenta en los que se publica de verdad un producto (las asignadas, o la principal). */
+async function cuentasEfectivas(businessId, productId, { transaction } = {}) {
+  const filas = await ProductoCuentaMl.findAll({ where: { businessId, productId }, attributes: ['mlAccountId'], transaction });
+  if (filas.length) return filas.map((f) => f.mlAccountId);
+  const principal = await cuentaPrincipal(businessId);
+  return principal ? [principal.id] : [];
+}
+
+/** GET de la asignación: las asignadas y, si no hay ninguna, a cuál va por defecto. */
+async function cuentasDelProducto(businessId, productId) {
+  const producto = await Product.findOne({ where: { id: productId, businessId }, attributes: ['id'] });
+  if (!producto) throw error(404, 'Producto no encontrado.');
+  const filas = await ProductoCuentaMl.findAll({ where: { businessId, productId }, attributes: ['mlAccountId'] });
+  const cuentas = await cuentasDelNegocio(businessId);
+  const asignadas = filas.map((f) => f.mlAccountId);
+  const efectivas = asignadas.length ? asignadas : cuentas.slice(0, 1).map((c) => c.id);
+  return {
+    productId: producto.id,
+    asignadas,
+    efectivas,
+    porDefecto: !asignadas.length,
+    maximo: MAX_CUENTAS_PRODUCTO,
+    cuentas: cuentas.map((c) => ({ id: c.id, nombre: nombreDe(c), tipo: c.tipo, principal: c.id === cuentas[0].id })),
+  };
+}
+
+const conBloqueo = (t) => (db.getDialect() === 'mssql' ? { tableHint: TableHints.UPDLOCK } : { lock: t.LOCK.UPDATE });
+
+/*
+ * Fija las cuentas de un producto. ÚNICO camino para escribir la asignación (la pantalla, la importación y la
+ * publicación en tanda pasan por acá), así el tope vive en un solo lugar.
+ *
+ * La fila del producto se traba (FOR UPDATE) mientras se cuenta y se escribe: dos pedidos que suman cada uno una
+ * cuenta no pueden dejar al producto con cuatro. Las cuentas tienen que ser del negocio del producto.
+ *
+ * Una cuenta que deja de publicar el producto queda con su publicación en 0 (pausada), no borrada: el vendedor la
+ * puede volver a activar. Eso es contra ML y puede fallar sin deshacer la asignación; los avisos vuelven.
+ */
+async function asignarCuentas(productId, ids, { businessId = null } = {}) {
+  if (!Array.isArray(ids)) throw error(400, 'Mandá la lista de cuentas.');
+  const pedidas = [...new Set(ids.map(Number))];
+  if (pedidas.some((n) => !Number.isInteger(n) || n <= 0)) throw error(400, 'Hay un id de cuenta que no es válido.');
+  if (pedidas.length > MAX_CUENTAS_PRODUCTO) {
+    throw error(409, `Un producto se publica en hasta ${MAX_CUENTAS_PRODUCTO} cuentas de Mercado Libre: elegiste ${pedidas.length}.`);
+  }
+
+  const t = await db.transaction();
+  let antes; let despues; let producto;
+  try {
+    producto = await Product.findOne({ where: { id: productId }, transaction: t, ...conBloqueo(t) });
+    if (!producto || (businessId && producto.businessId !== businessId)) throw error(404, 'Producto no encontrado.');
+    const negocio = producto.businessId;
+
+    const propias = await MercadoLibreAccount.findAll({ where: { businessId: negocio, id: pedidas }, attributes: ['id'], transaction: t });
+    if (propias.length !== pedidas.length) throw error(400, 'Alguna de las cuentas no es de este negocio.');
+
+    antes = await cuentasEfectivas(negocio, producto.id, { transaction: t });
+    const actuales = await ProductoCuentaMl.findAll({ where: { productId: producto.id }, transaction: t });
+    const sobran = actuales.filter((f) => !pedidas.includes(f.mlAccountId));
+    if (sobran.length) await ProductoCuentaMl.destroy({ where: { id: sobran.map((f) => f.id) }, transaction: t });
+    const yaEstan = new Set(actuales.map((f) => f.mlAccountId));
+    for (const id of pedidas.filter((x) => !yaEstan.has(x))) {
+      await ProductoCuentaMl.create({ businessId: negocio, productId: producto.id, mlAccountId: id }, { transaction: t });
+    }
+    despues = await cuentasEfectivas(negocio, producto.id, { transaction: t });
+    await t.commit();
+  } catch (e) {
+    await t.rollback().catch(() => {});
+    if (e.name === 'SequelizeUniqueConstraintError') throw error(409, 'Otra operación acaba de cambiar las cuentas de este producto: reintentá.');
+    throw e;
+  }
+
+  const avisos = [];
+  const quitadas = antes.filter((id) => !despues.includes(id));
+  const ml = require('./mercadolibreService');
+  if (quitadas.length || despues.some((id) => !antes.includes(id))) {
+    const variantes = await ProductVariant.findAll({ where: { productId: producto.id, activo: true }, attributes: ['sku'] });
+    const skus = variantes.map((v) => v.sku).filter(Boolean);
+    for (const id of quitadas) {
+      try {
+        const cuenta = await MercadoLibreAccount.findOne({ where: { id, businessId: producto.businessId } });
+        if (cuenta && skus.length) avisos.push(...await ml.dejarEnCeroSkus(cuenta, skus));
+      } catch (e) {
+        avisos.push(`OJO: no se pudo poner en 0 lo publicado en la cuenta ${id} (${String(e.message).slice(0, 120)}). Pausalo a mano.`);
+        log.warn('ml-cuentas', 'no se pudo poner en cero al quitar una cuenta del producto', { productId: producto.id, cuenta: id });
+      }
+    }
+    // Las cuentas nuevas reciben el stock enseguida y no en el próximo barrido.
+    for (const sku of skus) ml.marcarParaSync(producto.businessId, sku);
+  }
+  return { productId: producto.id, asignadas: pedidas, efectivas: despues, avisos };
+}
+
+// ── Desconectar ───────────────────────────────────────────────────
+
+// Lo que lleva `mlAccountId`: al desconectar la última cuenta pasa a ser "de la cuenta" que se conecte después.
+const CON_CUENTA = [MercadoLibreLink, MercadoLibreGuia, MercadoLibreMensaje, MercadoLibreReclamo, PedidoPlataforma];
+
+/*
+ * Desconecta una cuenta. Las demás siguen como están.
+ *
+ * Si era la ÚLTIMA, sus vínculos, guías, mensajes, reclamos y pedidos quedan sin cuenta (nulo = la principal):
+ * volver a conectar —la misma u otra— sigue encontrándolos, igual que antes de las cuentas múltiples. Si quedan
+ * otras, los vínculos y las guías de ésta se borran (apuntan a publicaciones de ese vendedor, que a las demás
+ * no les sirven) y el historial queda como estaba.
+ */
+async function desconectar(businessId, cuentaId) {
+  const cuenta = await cuentaDe(businessId, cuentaId);
+  if (!cuenta) return { desconectadas: 0 };
+  const quedan = (await cuentasDelNegocio(businessId)).filter((c) => c.id !== cuenta.id).length;
+  await db.transaction(async (transaction) => {
+    await ProductoCuentaMl.destroy({ where: { businessId, mlAccountId: cuenta.id }, transaction });
+    if (quedan) {
+      await MercadoLibreLink.destroy({ where: { businessId, mlAccountId: cuenta.id }, transaction });
+      await MercadoLibreGuia.destroy({ where: { businessId, mlAccountId: cuenta.id }, transaction });
+    } else {
+      for (const Modelo of CON_CUENTA) {
+        await Modelo.update({ mlAccountId: null }, { where: { businessId, mlAccountId: cuenta.id }, transaction });
+      }
+    }
+    await MercadoLibreAccount.destroy({ where: { id: cuenta.id, businessId }, transaction });
+  });
+  return { desconectadas: 1 };
+}
+
+module.exports = {
+  MAX_CUENTAS_NEGOCIO, MAX_CUENTAS_PRODUCTO,
+  cuentasDelNegocio, cuentaPrincipal, cuentaDe, cuentaDePedido, esPrincipal, filtroDeCuenta, nombreDe, colchonDe,
+  productosDeLaCuenta, cuentasEfectivas, cuentasDelProducto, asignarCuentas, desconectar,
+};

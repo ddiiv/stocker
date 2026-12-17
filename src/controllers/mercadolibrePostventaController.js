@@ -10,12 +10,13 @@
 const { Op } = require('sequelize');
 const postventa = require('../services/mercadolibrePostventaService');
 const {
-  MercadoLibreAccount, MercadoLibreMensaje, MercadoLibreReclamo, PedidoPlataforma,
+  MercadoLibreMensaje, MercadoLibreReclamo, PedidoPlataforma,
 } = require('../models');
+const { cuentaDePedido, filtroDeCuenta } = require('../services/mercadolibreCuentasService');
 
-/** La cuenta conectada, o un 409 que dice qué hacer. */
+/** La cuenta conectada (`?cuentaId=` o la principal), o un 409 que dice qué hacer. */
 async function cuentaDe(req, res) {
-  const cuenta = await MercadoLibreAccount.findOne({ where: { businessId: req.auth.businessId } });
+  const cuenta = await cuentaDePedido(req);
   if (!cuenta?.refreshToken) {
     res.status(409).json({
       message: 'No hay ninguna cuenta de Mercado Libre conectada. Conectala en Integraciones.',
@@ -39,7 +40,9 @@ const listarMensajes = async (req, res, next) => {
     const { businessId } = req.auth;
     const soloSinLeer = req.query.sinLeer === '1';
 
-    const donde = { businessId };
+    // La bandeja es de UNA cuenta (la pedida o la principal): cada una tiene sus compradores.
+    const cuenta = await cuentaDePedido(req);
+    const donde = { businessId, ...(cuenta ? await filtroDeCuenta(cuenta) : {}) };
     const mensajes = await MercadoLibreMensaje.findAll({
       where: donde,
       order: [['enviadoEn', 'DESC']],
@@ -147,7 +150,8 @@ const marcarLeida = async (req, res, next) => {
 const listarReclamos = async (req, res, next) => {
   try {
     const { businessId } = req.auth;
-    const donde = { businessId };
+    const cuenta = await cuentaDePedido(req);
+    const donde = { businessId, ...(cuenta ? await filtroDeCuenta(cuenta) : {}) };
     if (req.query.abiertos === '1') donde.cerradoEn = null;
 
     const filas = await MercadoLibreReclamo.findAll({

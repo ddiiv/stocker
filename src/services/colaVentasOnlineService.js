@@ -128,7 +128,7 @@ const recortar = (v, largo) => {
  */
 async function encolar({
   businessId, plataforma, pedidoExterno, items, comprador = {}, total = null, envio = null,
-  pagoPendiente = null, pagoDetalle = null, pagoVenceEn = null,
+  pagoPendiente = null, pagoDetalle = null, pagoVenceEn = null, mlAccountId = null,
 }) {
   const cual = String(plataforma || '').toLowerCase();
   if (!PLATAFORMAS.includes(cual)) {
@@ -190,6 +190,8 @@ async function encolar({
   try {
     const pedido = await PedidoPlataforma.create({
       businessId, plataforma: cual, pedidoExterno: externo,
+      // Sólo Mercado Libre trae cuenta (un negocio puede tener varias).
+      mlAccountId: cual === 'mercadolibre' ? (Number(mlAccountId) || null) : null,
       estado: 'pendiente',
       /*
        * Los datos del comprador se recortan al tamaño de su columna.
@@ -684,6 +686,19 @@ async function cancelarPorPlataforma(pedidoId, motivo = 'Cancelado en la platafo
 }
 
 /*
+ * "Cancelá la venta en la cuenta X": ML ya cobró la venta de una cuenta y Stocker no la puede cancelar por ella.
+ * Sólo cuando el negocio tiene varias cuentas de ML: con una sola no hay duda de cuál es.
+ */
+async function avisoDeCuenta(pedido, transaction) {
+  if (pedido.plataforma !== 'mercadolibre' || !pedido.mlAccountId) return '';
+  const { MercadoLibreAccount } = require('../models');
+  const cuentas = await MercadoLibreAccount.findAll({ where: { businessId: pedido.businessId }, transaction });
+  const esta = cuentas.find((c) => c.id === pedido.mlAccountId);
+  if (!esta || cuentas.length < 2) return '';
+  return ` Cancelar en la cuenta ${esta.etiqueta || esta.nickname || esta.id} de Mercado Libre.`;
+}
+
+/*
  * Marca un pedido como rechazado, en su propia transacción.
  */
 async function rechazar(pedidoId, motivo) {
@@ -691,9 +706,10 @@ async function rechazar(pedidoId, motivo) {
   try {
     const pedido = await PedidoPlataforma.findByPk(pedidoId, { transaction: t });
     if (!pedido) { await t.rollback(); return null; }
+    const aviso = await avisoDeCuenta(pedido, t);
     await pedido.update({
       estado: 'rechazado',
-      motivo: String(motivo).slice(0, 500),
+      motivo: String(motivo).slice(0, 500 - aviso.length) + aviso,
       procesadoEn: new Date(),
       // El cursor del feed: ver la nota de arriba.
       novedadEn: new Date(),

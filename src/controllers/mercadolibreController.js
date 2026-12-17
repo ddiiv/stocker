@@ -6,32 +6,162 @@ const mlAdmin = require('../services/mercadolibreAdminService');
 const trabajos = require('../services/trabajosService');
 const { log, sinDatos } = require('../utils/logger');
 const { Op } = require('sequelize');
-const { MercadoLibreAccount, MercadoLibreLink, BusinessLocation } = require('../models');
+const cuentasMl = require('../services/mercadolibreCuentasService');
+const { MercadoLibreLink, BusinessLocation, Client } = require('../models');
+
+/*
+ * La cuenta de ML sobre la que opera una ruta: `?cuentaId=` o, sin pedirla, la principal. Se valida contra el
+ * negocio de la sesión (una cuenta de otro negocio es un 404). Devuelve el id, o null si el negocio no tiene
+ * ninguna: ahí el servicio contesta lo de siempre ("no hay una cuenta conectada").
+ */
+const cuentaIdDe = async (req) => (await cuentasMl.cuentaDePedido(req))?.id ?? null;
+// Una clave de trabajo en segundo plano por cuenta: dos cuentas del mismo negocio pueden publicar a la vez.
+const claveDe = (tipo, businessId, cuentaId) => `${tipo}:${businessId}:${cuentaId ?? 0}`;
+
+// Lo que se muestra de una cuenta (nunca un token).
+const resumenDeCuenta = (c, principal, vinculos = 0) => ({
+  id:          c.id,
+  etiqueta:    c.etiqueta || null,
+  nombre:      cuentasMl.nombreDe(c),
+  tipo:        c.tipo,
+  prioridad:   c.prioridad,
+  principal,
+  clientId:    c.clientId || null,
+  activa:      c.activa !== false,
+  conectado:   Boolean(c.refreshToken),
+  nickname:    c.nickname,
+  mlUserId:    c.mlUserId,
+  syncActiva:  c.syncActiva,
+  ultimaSync:  c.ultimaSync,
+  ultimaSyncEnvios: c.ultimaSyncEnvios,
+  ultimoError: c.ultimoError,
+  vinculosManuales: vinculos,
+});
+
+const listaDeCuentas = async (businessId) => {
+  const todas = await cuentasMl.cuentasDelNegocio(businessId);
+  const out = [];
+  for (const [i, c] of todas.entries()) {
+    const vinculos = await MercadoLibreLink.count({ where: { businessId, ...await cuentasMl.filtroDeCuenta(c) } });
+    out.push(resumenDeCuenta(c, i === 0, vinculos));
+  }
+  return out;
+};
 
 // GET /api/mercadolibre/status
+// Los campos de siempre son los de la cuenta principal (el front de una sola cuenta sigue andando) y
+// `cuentas` trae todas, con la principal primero.
 const status = async (req, res, next) => {
   try {
     if (!ml.estaConfigurado()) {
       return res.json({
         configurado: false,
         conectado: false,
+        cuentas: [],
         hint: 'Faltan las variables ML_CLIENT_ID, ML_CLIENT_SECRET y ML_REDIRECT_URI en el servidor. Creá una app en developers.mercadolibre.com.ar y cargalas.',
       });
     }
-    const cuenta = await MercadoLibreAccount.findOne({ where: { businessId: req.auth.businessId } });
-    if (!cuenta) return res.json({ configurado: true, conectado: false });
-
-    const vinculos = await MercadoLibreLink.count({ where: { businessId: req.auth.businessId } });
+    const cuentas = await listaDeCuentas(req.auth.businessId);
+    if (!cuentas.length) return res.json({ configurado: true, conectado: false, cuentas: [], maximo: cuentasMl.MAX_CUENTAS_NEGOCIO });
+    const [p] = cuentas;
     res.json({
       configurado: true,
-      conectado: Boolean(cuenta.refreshToken),
-      nickname:    cuenta.nickname,
-      mlUserId:    cuenta.mlUserId,
-      syncActiva:  cuenta.syncActiva,
-      ultimaSync:  cuenta.ultimaSync,
-      ultimoError: cuenta.ultimoError,
-      vinculosManuales: vinculos,
+      conectado: p.conectado,
+      nickname:    p.nickname,
+      mlUserId:    p.mlUserId,
+      syncActiva:  p.syncActiva,
+      ultimaSync:  p.ultimaSync,
+      ultimoError: p.ultimoError,
+      vinculosManuales: p.vinculosManuales,
+      cuentas,
+      maximo: cuentasMl.MAX_CUENTAS_NEGOCIO,
     });
+  } catch (e) { next(e); }
+};
+
+// GET /api/mercadolibre/cuentas  → las cuentas del negocio, la principal primero
+const listarCuentas = async (req, res, next) => {
+  try {
+    res.json({ cuentas: await listaDeCuentas(req.auth.businessId), maximo: cuentasMl.MAX_CUENTAS_NEGOCIO });
+  } catch (e) { next(e); }
+};
+
+/*
+ * PATCH /api/mercadolibre/cuentas/:id   { etiqueta?, prioridad?, tipo?, clientId?, activa?, syncActiva?, colchon? }
+ *
+ * Lo que el dueño ajusta de cada cuenta. La prioridad decide la principal (la más baja gana la última unidad);
+ * `activa: false` la saca de los barridos y de la sincronización automática (las ventas se siguen tomando);
+ * `syncActiva: false` pausa sólo el stock.
+ */
+const actualizarCuenta = async (req, res, next) => {
+  try {
+    const { businessId } = req.auth;
+    const cuenta = await cuentasMl.cuentaDe(businessId, req.params.id);
+    const b = req.body || {};
+    const cambios = {};
+    const error = (message) => Object.assign(new Error(message), { status: 400 });
+
+    if (b.etiqueta !== undefined) {
+      const e = String(b.etiqueta ?? '').trim();
+      if (e.length > 60) throw error('La etiqueta puede tener hasta 60 caracteres.');
+      cambios.etiqueta = e || null;
+    }
+    if (b.prioridad !== undefined) {
+      const n = Number(b.prioridad);
+      if (!Number.isInteger(n) || n < 1 || n > 99) throw error('La prioridad es un número entero entre 1 y 99 (la más baja es la principal).');
+      cambios.prioridad = n;
+    }
+    if (b.tipo !== undefined) {
+      if (!['propia', 'revendedor'].includes(b.tipo)) throw error('El tipo de cuenta es "propia" o "revendedor".');
+      cambios.tipo = b.tipo;
+    }
+    if (b.clientId !== undefined) {
+      if (b.clientId === null || b.clientId === '') cambios.clientId = null;
+      else {
+        const cliente = await Client.findOne({ where: { id: Number(b.clientId), businessId }, attributes: ['id'] });
+        if (!cliente) throw error('Ese cliente no existe en tu negocio.');
+        cambios.clientId = cliente.id;
+      }
+    }
+    for (const campo of ['activa', 'syncActiva']) {
+      if (b[campo] === undefined) continue;
+      if (typeof b[campo] !== 'boolean') throw error(`"${campo}" es verdadero o falso.`);
+      cambios[campo] = b[campo];
+    }
+    if (b.colchon !== undefined) {
+      const n = Number(b.colchon);
+      if (b.colchon === null || b.colchon === '') {
+        const cfg = JSON.parse(cuenta.publicarConfig || '{}') || {};
+        delete cfg.colchon;
+        cambios.publicarConfig = JSON.stringify(cfg);
+      } else {
+        if (!Number.isInteger(n) || n < 0 || n > 1000) throw error('El colchón es un número entero entre 0 y 1000.');
+        cambios.publicarConfig = JSON.stringify({ ...(JSON.parse(cuenta.publicarConfig || '{}') || {}), colchon: n });
+      }
+    }
+    if (Object.keys(cambios).length) await cuenta.update(cambios);
+    const cuentas = await listaDeCuentas(businessId);
+    res.json({ ok: true, cuenta: cuentas.find((c) => c.id === cuenta.id), cuentas });
+  } catch (e) { next(e); }
+};
+
+/*
+ * GET/PUT /api/mercadolibre/productos/:id/cuentas   { cuentaIds: [1, 2] }
+ *
+ * En qué cuentas de ML se publica un producto (hasta 3). Sin asignaciones va sólo a la principal. Quitar una
+ * cuenta pone en 0 lo que ese producto tiene publicado en ella. Ver mercadolibreCuentasService.asignarCuentas.
+ */
+const productoCuentas = async (req, res, next) => {
+  try {
+    res.json(await cuentasMl.cuentasDelProducto(req.auth.businessId, Number(req.params.id)));
+  } catch (e) { next(e); }
+};
+
+const guardarProductoCuentas = async (req, res, next) => {
+  try {
+    const { businessId } = req.auth;
+    const r = await cuentasMl.asignarCuentas(Number(req.params.id), req.body?.cuentaIds, { businessId });
+    res.json({ ...r, ...await cuentasMl.cuentasDelProducto(businessId, r.productId) });
   } catch (e) { next(e); }
 };
 
@@ -41,7 +171,18 @@ const authUrl = async (req, res, next) => {
     if (!ml.estaConfigurado()) {
       return res.status(400).json({ message: 'La integración con MercadoLibre no está configurada en el servidor.' });
     }
-    res.json({ url: ml.urlAutorizacion(req.auth.businessId) });
+    /*
+     * `?cuentaId=` reconecta esa cuenta; sin él se SUMA una cuenta (nunca reemplaza). El tope se mira ya acá:
+     * que el dueño autorice en ML para enterarse después de que no entraba es lo peor de los dos mundos.
+     */
+    const pedida = req.query.cuentaId ? await cuentasMl.cuentaDe(req.auth.businessId, req.query.cuentaId) : null;
+    if (!pedida) {
+      const hay = (await cuentasMl.cuentasDelNegocio(req.auth.businessId)).length;
+      if (hay >= cuentasMl.MAX_CUENTAS_NEGOCIO) {
+        return res.status(409).json({ message: `Un negocio puede conectar hasta ${cuentasMl.MAX_CUENTAS_NEGOCIO} cuentas de Mercado Libre.` });
+      }
+    }
+    res.json({ url: ml.urlAutorizacion(req.auth.businessId, { intencion: pedida ? pedida.id : 'nueva' }) });
   } catch (e) { next(e); }
 };
 
@@ -71,20 +212,27 @@ const callback = async (req, res, next) => {
 
     // El verifier de PKCE vuelve adentro del state: es la mitad que prueba que
     // este `code` es del pedido que salió de acá y no de otro.
-    await ml.conectarConCodigo({
-      businessId: abierto.businessId, code, verifier: abierto.verifier,
+    const cuenta = await ml.conectarConCodigo({
+      businessId: abierto.businessId, code, verifier: abierto.verifier, intencion: abierto.intencion,
     });
-    volver({ ml_ok: '1' });
+    // Se dice qué cuenta quedó conectada: la pantalla la resalta entre las del negocio.
+    volver({ ml_ok: '1', cuenta: String(cuenta.id) });
   } catch (e) {
     const detalle = e.response?.data?.message || e.message;
     res.redirect(`/plataformas/mercadolibre?${new URLSearchParams({ ml_error: detalle })}`);
   }
 };
 
-// DELETE /api/mercadolibre/disconnect
+// DELETE /api/mercadolibre/disconnect?cuentaId=  (o DELETE /api/mercadolibre/cuentas/:id)
+// Con más de una cuenta hay que decir cuál: desconectar la principal por omisión sería borrar la que más vende.
 const disconnect = async (req, res, next) => {
   try {
-    await MercadoLibreAccount.destroy({ where: { businessId: req.auth.businessId } });
+    const { businessId } = req.auth;
+    const id = req.params.id ?? req.query.cuentaId ?? null;
+    if (id === null && (await cuentasMl.cuentasDelNegocio(businessId)).length > 1) {
+      return res.status(400).json({ message: 'Elegí qué cuenta de Mercado Libre desconectar.' });
+    }
+    await cuentasMl.desconectar(businessId, id);
     res.status(204).send();
   } catch (e) { next(e); }
 };
@@ -92,7 +240,7 @@ const disconnect = async (req, res, next) => {
 // GET /api/mercadolibre/preview  → qué cambiaría una sincronización (sin enviar nada)
 const preview = async (req, res, next) => {
   try {
-    const resultado = await ml.sincronizarStock(req.auth.businessId, { simular: true });
+    const resultado = await ml.sincronizarStock(req.auth.businessId, { simular: true, cuentaId: await cuentaIdDe(req) });
     res.json(resultado);
   } catch (e) { next(e); }
 };
@@ -107,7 +255,7 @@ const preview = async (req, res, next) => {
  */
 const cobertura = async (req, res, next) => {
   try {
-    res.json(await ml.coberturaMl(req.auth.businessId));
+    res.json(await ml.coberturaMl(req.auth.businessId, { cuentaId: await cuentaIdDe(req) }));
   } catch (e) { next(e); }
 };
 
@@ -121,7 +269,7 @@ const republicar = async (req, res, next) => {
   try {
     const mlItemId = String(req.body?.mlItemId || '').trim();
     if (!mlItemId) return res.status(400).json({ message: 'Falta la publicación a republicar.' });
-    return res.json(await ml.republicar(req.auth.businessId, { mlItemId }));
+    return res.json(await ml.republicar(req.auth.businessId, { mlItemId, cuentaId: await cuentaIdDe(req) }));
   } catch (e) { return next(e); }
 };
 
@@ -136,7 +284,7 @@ const reactivar = async (req, res, next) => {
     const cuerpo = req.body || {};
     const ids = Array.isArray(cuerpo.mlItemIds) ? cuerpo.mlItemIds : [cuerpo.mlItemId].filter(Boolean);
     if (!ids.length) return res.status(400).json({ message: 'Falta la publicación a reactivar.' });
-    return res.json(await ml.reactivar(req.auth.businessId, { mlItemIds: ids }));
+    return res.json(await ml.reactivar(req.auth.businessId, { mlItemIds: ids, cuentaId: await cuentaIdDe(req) }));
   } catch (e) { return next(e); }
 };
 
@@ -144,6 +292,7 @@ const sync = async (req, res, next) => {
   try {
     const { skus } = req.body || {};
     const resultado = await ml.sincronizarStock(req.auth.businessId, {
+      cuentaId: await cuentaIdDe(req),
       simular: false,
       skus: Array.isArray(skus) && skus.length ? skus : null,
     });
@@ -192,8 +341,9 @@ function mensajeDeImportacion(r) {
 const importarPedidos = async (req, res, next) => {
   try {
     const { businessId } = req.auth;
-    const opciones = { dias: req.body?.dias, desde: req.body?.desde, tope: req.body?.tope };
-    const trabajo = trabajos.iniciar(`ml-import:${businessId}`, (avisar) => mlPedidos
+    const cuentaId = await cuentaIdDe(req);
+    const opciones = { dias: req.body?.dias, desde: req.body?.desde, tope: req.body?.tope, cuentaId };
+    const trabajo = trabajos.iniciar(claveDe('ml-import', businessId, cuentaId), (avisar) => mlPedidos
       .importarPedidos(businessId, { ...opciones, onProgreso: avisar })
       .then((r) => ({ ok: true, ...r, mensaje: mensajeDeImportacion(r) })));
     res.status(202).json(trabajo);
@@ -203,7 +353,7 @@ const importarPedidos = async (req, res, next) => {
 /** Cómo viene la importación que está corriendo, o cómo terminó la última. */
 const importarEstado = async (req, res, next) => {
   try {
-    res.json(trabajos.estado(`ml-import:${req.auth.businessId}`));
+    res.json(trabajos.estado(claveDe('ml-import', req.auth.businessId, await cuentaIdDe(req))));
   } catch (e) { next(e); }
 };
 
@@ -221,47 +371,47 @@ const importarEstado = async (req, res, next) => {
  * GET     /mercadolibre/publicar/estado       cómo viene la tanda
  */
 const publicarParametros = async (req, res, next) => {
-  try { res.json(await mlPublicar.parametros(req.auth.businessId)); } catch (e) { next(e); }
+  try { res.json(await mlPublicar.parametros(req.auth.businessId, await cuentaIdDe(req))); } catch (e) { next(e); }
 };
 
 const publicarGuardarParametros = async (req, res, next) => {
-  try { res.json(await mlPublicar.guardarParametros(req.auth.businessId, req.body)); } catch (e) { next(e); }
+  try { res.json(await mlPublicar.guardarParametros(req.auth.businessId, req.body, await cuentaIdDe(req))); } catch (e) { next(e); }
 };
 
 const publicarVistaPrevia = async (req, res, next) => {
-  try { res.json(await mlPublicar.vistaPrevia(req.auth.businessId, req.body || {})); } catch (e) { next(e); }
+  try { res.json(await mlPublicar.vistaPrevia(req.auth.businessId, req.body || {}, { cuentaId: await cuentaIdDe(req) })); } catch (e) { next(e); }
 };
 
 const publicarCategorias = async (req, res, next) => {
-  try { res.json(await mlFicha.buscarCategoriasDe(req.auth.businessId, req.query.q)); } catch (e) { next(e); }
+  try { res.json(await mlFicha.buscarCategoriasDe(req.auth.businessId, req.query.q, { cuentaId: await cuentaIdDe(req) })); } catch (e) { next(e); }
 };
 const publicarCategoria = async (req, res, next) => {
-  try { res.json(await mlFicha.categoriaDe(req.auth.businessId, req.params.categoriaId)); } catch (e) { next(e); }
+  try { res.json(await mlFicha.categoriaDe(req.auth.businessId, req.params.categoriaId, { cuentaId: await cuentaIdDe(req) })); } catch (e) { next(e); }
 };
 const publicarFicha = async (req, res, next) => {
   try { res.json(await mlFicha.obtenerFicha(req.auth.businessId, req.params.skuAgrupador)); } catch (e) { next(e); }
 };
 const publicarGuardarFicha = async (req, res, next) => {
-  try { res.json(await mlFicha.guardarFicha(req.auth.businessId, req.params.skuAgrupador, req.body || {})); } catch (e) { next(e); }
+  try { res.json(await mlFicha.guardarFicha(req.auth.businessId, req.params.skuAgrupador, req.body || {}, { cuentaId: await cuentaIdDe(req) })); } catch (e) { next(e); }
 };
 
 // GET /mercadolibre/publicar/medidas?modelo=MLA1,MLA2&dominio=T_SHIRTS[&crudo=1]: lo que acepta ML para las guías (sólo lectura).
 const publicarMedidas = async (req, res, next) => {
   try {
     const lista = (v) => String(v || '').split(',').filter(Boolean);
-    res.json(await mlPublicar.medidasDeDominios(req.auth.businessId, { modelos: lista(req.query.modelo), dominios: lista(req.query.dominio), crudo: req.query.crudo === '1' }));
+    res.json(await mlPublicar.medidasDeDominios(req.auth.businessId, { modelos: lista(req.query.modelo), dominios: lista(req.query.dominio), crudo: req.query.crudo === '1', cuentaId: await cuentaIdDe(req) }));
   } catch (e) { next(e); }
 };
 
 const publicarValidar = async (req, res, next) => {
-  try { res.json(await mlPublicar.validar(req.auth.businessId, req.body || {})); } catch (e) { next(e); }
+  try { res.json(await mlPublicar.validar(req.auth.businessId, req.body || {}, { cuentaId: await cuentaIdDe(req) })); } catch (e) { next(e); }
 };
 
 const publicarUnificarColores = async (req, res, next) => {
   try {
     const pedido = req.body || {};
     mlPublicar.validarPedido(pedido);
-    res.json(await mlPublicar.unificarColores(req.auth.businessId, pedido));
+    res.json(await mlPublicar.unificarColores(req.auth.businessId, pedido, { cuentaId: await cuentaIdDe(req) }));
   } catch (e) { next(e); }
 };
 
@@ -269,7 +419,7 @@ const publicarDescuento = async (req, res, next) => {
   try {
     const pedido = req.body || {};
     mlPublicar.validarPedido(pedido);
-    res.json(await mlPublicar.descontarPublicadas(req.auth.businessId, pedido));
+    res.json(await mlPublicar.descontarPublicadas(req.auth.businessId, pedido, { cuentaId: await cuentaIdDe(req) }));
   } catch (e) { next(e); }
 };
 
@@ -283,8 +433,9 @@ const publicarTanda = async (req, res, next) => {
     const { businessId } = req.auth;
     const pedido = req.body || {};
     mlPublicar.validarPedido(pedido);
-    const trabajo = trabajos.iniciar(`ml-publicar:${businessId}`, (avisar) => mlPublicar
-      .publicar(businessId, pedido, { onProgreso: avisar })
+    const cuentaId = await cuentaIdDe(req);
+    const trabajo = trabajos.iniciar(claveDe('ml-publicar', businessId, cuentaId), (avisar) => mlPublicar
+      .publicar(businessId, pedido, { onProgreso: avisar, cuentaId })
       .then((r) => ({ ok: true, ...r })));
     res.status(202).json(trabajo);
   } catch (e) { next(e); }
@@ -295,10 +446,11 @@ const publicarFotos = async (req, res, next) => {
   try {
     const { businessId } = req.auth;
     const simular = req.body?.simular !== false;
-    const clave = `ml-fotos:${businessId}`;
+    const cuentaId = await cuentaIdDe(req);
+    const clave = claveDe('ml-fotos', businessId, cuentaId);
     if (trabajos.estado(clave).estado === 'corriendo') return res.status(409).json({ message: 'Ya hay una pasada de fotos en curso: esperá a que termine.' });
     return res.status(202).json(trabajos.iniciar(clave, (avisar) => mlPublicar
-      .sincronizarFotos(businessId, { simular, onProgreso: avisar })
+      .sincronizarFotos(businessId, { simular, onProgreso: avisar, cuentaId })
       .then((r) => ({ ok: true, ...r }))));
   } catch (e) { return next(e); }
 };
@@ -308,24 +460,25 @@ const publicarGuias = async (req, res, next) => {
   try {
     const { businessId } = req.auth;
     const simular = req.body?.simular !== false;
-    const clave = `ml-guias:${businessId}`;
+    const cuentaId = await cuentaIdDe(req);
+    const clave = claveDe('ml-guias', businessId, cuentaId);
     if (trabajos.estado(clave).estado === 'corriendo') return res.status(409).json({ message: 'Ya hay una pasada de guías en curso: esperá a que termine.' });
     return res.status(202).json(trabajos.iniciar(clave, (avisar) => mlPublicar
-      .asignarGuiasPublicadas(businessId, { simular, onProgreso: avisar })
+      .asignarGuiasPublicadas(businessId, { simular, onProgreso: avisar, cuentaId })
       .then((r) => ({ ok: true, ...r }))));
   } catch (e) { return next(e); }
 };
 
 const publicarGuiasEstado = async (req, res, next) => {
-  try { res.json(trabajos.estado(`ml-guias:${req.auth.businessId}`)); } catch (e) { next(e); }
+  try { res.json(trabajos.estado(claveDe('ml-guias', req.auth.businessId, await cuentaIdDe(req)))); } catch (e) { next(e); }
 };
 
 const publicarFotosEstado = async (req, res, next) => {
-  try { res.json(trabajos.estado(`ml-fotos:${req.auth.businessId}`)); } catch (e) { next(e); }
+  try { res.json(trabajos.estado(claveDe('ml-fotos', req.auth.businessId, await cuentaIdDe(req)))); } catch (e) { next(e); }
 };
 
 const publicarEstado = async (req, res, next) => {
-  try { res.json(trabajos.estado(`ml-publicar:${req.auth.businessId}`)); } catch (e) { next(e); }
+  try { res.json(trabajos.estado(claveDe('ml-publicar', req.auth.businessId, await cuentaIdDe(req)))); } catch (e) { next(e); }
 };
 
 /*
@@ -333,28 +486,29 @@ const publicarEstado = async (req, res, next) => {
  * Todo contesta en el pedido salvo aplicar precios, que va como trabajo.
  */
 const admin = (fn) => async (req, res, next) => {
-  try { res.json(await fn(req.auth.businessId, req)); } catch (e) { next(mlAdmin.conMotivo(e)); }
+  try { res.json(await fn(req.auth.businessId, req, await cuentaIdDe(req))); } catch (e) { next(mlAdmin.conMotivo(e)); }
 };
 
-const adminListar = admin((negocio, { query }) => mlAdmin.listar(negocio, {
+const adminListar = admin((negocio, { query }, cuentaId) => mlAdmin.listar(negocio, {
   buscar: String(query.buscar || ''), conProblemas: query.conProblemas === '1', fresco: query.fresco === '1',
-  pagina: query.pagina, porPagina: query.porPagina,
+  pagina: query.pagina, porPagina: query.porPagina, cuentaId,
 }));
-const adminDescripcion = admin((negocio, { params }) => mlAdmin.leerDescripcion(negocio, params.itemId));
-const adminGuardarDescripcion = admin((negocio, { body }) => mlAdmin.guardarDescripcion(negocio, body || {}));
-const adminNombre = admin((negocio, { body }) => mlAdmin.renombrar(negocio, body || {}));
-const adminVincular = admin((negocio, { body }) => mlAdmin.vincular(negocio, body || {}));
-const adminDesvincular = admin((negocio, { body }) => mlAdmin.desvincular(negocio, body || {}));
-const adminEstado = admin((negocio, { body }) => mlAdmin.cambiarEstado(negocio, body || {}));
-const adminColores = admin((negocio, { body }) => mlAdmin.unificarColores(negocio, body || {}));
-const adminCalcular = admin((negocio, { body }) => mlAdmin.calcular(negocio, body || {}));
-const adminPreciosVista = admin((negocio, { body }) => mlAdmin.vistaPreviaPrecios(negocio, body || {}));
+const adminDescripcion = admin((negocio, { params }, cuentaId) => mlAdmin.leerDescripcion(negocio, params.itemId, cuentaId));
+const adminGuardarDescripcion = admin((negocio, { body }, cuentaId) => mlAdmin.guardarDescripcion(negocio, { ...(body || {}), cuentaId }));
+const adminNombre = admin((negocio, { body }, cuentaId) => mlAdmin.renombrar(negocio, { ...(body || {}), cuentaId }));
+const adminVincular = admin((negocio, { body }, cuentaId) => mlAdmin.vincular(negocio, { ...(body || {}), cuentaId }));
+const adminDesvincular = admin((negocio, { body }, cuentaId) => mlAdmin.desvincular(negocio, { ...(body || {}), cuentaId }));
+const adminEstado = admin((negocio, { body }, cuentaId) => mlAdmin.cambiarEstado(negocio, { ...(body || {}), cuentaId }));
+const adminColores = admin((negocio, { body }, cuentaId) => mlAdmin.unificarColores(negocio, { ...(body || {}), cuentaId }));
+const adminCalcular = admin((negocio, { body }, cuentaId) => mlAdmin.calcular(negocio, { ...(body || {}), cuentaId }));
+const adminPreciosVista = admin((negocio, { body }, cuentaId) => mlAdmin.vistaPreviaPrecios(negocio, { ...(body || {}), cuentaId }));
 
 const adminPreciosAplicar = async (req, res, next) => {
   try {
     const { businessId } = req.auth;
-    const plan = await mlAdmin.prepararPrecios(businessId, req.body || {});
-    const clave = `ml-precios:${businessId}`;
+    const cuentaId = await cuentaIdDe(req);
+    const plan = await mlAdmin.prepararPrecios(businessId, { ...(req.body || {}), cuentaId });
+    const clave = claveDe('ml-precios', businessId, cuentaId);
     // iniciar() devolvería el trabajo que ya corre, y la pantalla creería que estos precios entraron.
     if (trabajos.estado(clave).estado === 'corriendo') {
       return res.status(409).json({ message: 'Ya hay un cambio de precios en curso: esperá a que termine.' });
@@ -366,7 +520,7 @@ const adminPreciosAplicar = async (req, res, next) => {
 };
 
 const adminPreciosEstado = async (req, res, next) => {
-  try { res.json(trabajos.estado(`ml-precios:${req.auth.businessId}`)); } catch (e) { next(e); }
+  try { res.json(trabajos.estado(claveDe('ml-precios', req.auth.businessId, await cuentaIdDe(req)))); } catch (e) { next(e); }
 };
 
 /*
@@ -454,8 +608,9 @@ const setLocales = async (req, res, next) => {
 // ── Vínculos manuales SKU ↔ publicación ──────────────────────────
 const listLinks = async (req, res, next) => {
   try {
+    const cuenta = await cuentasMl.cuentaDePedido(req);
     const links = await MercadoLibreLink.findAll({
-      where: { businessId: req.auth.businessId }, order: [['sku', 'ASC']],
+      where: { businessId: req.auth.businessId, ...(cuenta ? await cuentasMl.filtroDeCuenta(cuenta) : {}) }, order: [['sku', 'ASC']],
     });
     res.json(links);
   } catch (e) { next(e); }
@@ -466,17 +621,13 @@ const upsertLink = async (req, res, next) => {
     const { sku, mlItemId, mlVariationId, titulo } = req.body;
     if (!sku || !mlItemId) return res.status(400).json({ message: 'sku y mlItemId son obligatorios.' });
 
-    const valores = {
-      businessId: req.auth.businessId,
-      sku: String(sku).trim(),
+    const cuenta = await cuentasMl.cuentaDePedido(req);
+    if (!cuenta) return res.status(400).json({ message: 'No hay una cuenta de MercadoLibre conectada.' });
+    const [link, creado] = await ml.guardarVinculo(cuenta, String(sku).trim(), {
       mlItemId: String(mlItemId).trim(),
       mlVariationId: mlVariationId ? String(mlVariationId).trim() : null,
       titulo: titulo || null,
-    };
-    const [link, creado] = await MercadoLibreLink.findOrCreate({
-      where: { businessId: valores.businessId, sku: valores.sku }, defaults: valores,
-    });
-    if (!creado) await link.update(valores);
+    }, { actualizar: true });
     res.status(creado ? 201 : 200).json(link);
   } catch (e) { next(e); }
 };
@@ -539,6 +690,6 @@ const notificacion = async (req, res) => {
   }
 };
 
-module.exports = { status, authUrl, callback, disconnect, preview, sync, importarPedidos, getLocales, setLocales, listLinks, upsertLink, deleteLink, notificacion, cobertura, republicar, reactivar, importarEstado,
+module.exports = { status, listarCuentas, actualizarCuenta, productoCuentas, guardarProductoCuentas, authUrl, callback, disconnect, preview, sync, importarPedidos, getLocales, setLocales, listLinks, upsertLink, deleteLink, notificacion, cobertura, republicar, reactivar, importarEstado,
   publicarParametros, publicarGuardarParametros, publicarVistaPrevia, publicarCategorias, publicarCategoria, publicarFicha, publicarGuardarFicha, publicarMedidas, publicarValidar, publicarDescuento, publicarUnificarColores, publicarTanda, publicarEstado, publicarFotos, publicarFotosEstado, publicarGuias, publicarGuiasEstado,
   adminVincular, adminDesvincular, adminListar, adminDescripcion, adminGuardarDescripcion, adminNombre, adminEstado, adminColores, adminCalcular, adminPreciosVista, adminPreciosAplicar, adminPreciosEstado };

@@ -16,8 +16,9 @@ const envios = require('../services/enviosDelDiaService');
 const { generarPickingPdf } = require('../services/pickingPdfService');
 const mlPedidos = require('../services/mercadolibrePedidosService');
 const {
-  Business, BusinessLocation, MercadoLibreAccount, PedidoPlataforma,
+  Business, BusinessLocation, PedidoPlataforma,
 } = require('../models');
+const cuentasMl = require('../services/mercadolibreCuentasService');
 
 const getDelDia = async (req, res, next) => {
   try {
@@ -182,10 +183,8 @@ const getEtiquetas = async (req, res, next) => {
       return res.status(400).json({ message: 'Elegí al menos un envío.' });
     }
 
-    const cuenta = await MercadoLibreAccount.findOne({
-      where: { businessId: req.auth.businessId },
-    });
-    if (!cuenta?.refreshToken) {
+    const cuentas = await cuentasMl.cuentasDelNegocio(req.auth.businessId);
+    if (!cuentas.some((c) => c.refreshToken)) {
       return res.status(409).json({
         message: 'No hay ninguna cuenta de Mercado Libre conectada. Conectala en Integraciones.',
       });
@@ -197,12 +196,51 @@ const getEtiquetas = async (req, res, next) => {
         plataforma: 'mercadolibre',
         envioId: { [Op.in]: pedidos },
       },
-      attributes: ['envioId'],
+      attributes: ['envioId', 'mlAccountId'],
     });
-    const ids = [...new Set(propios.map((p) => p.envioId).filter(Boolean))];
-    if (!ids.length) {
+    if (!propios.some((p) => p.envioId)) {
       return res.status(404).json({
         message: 'Ninguno de esos envíos es de este negocio.',
+      });
+    }
+
+    /*
+     * Un PDF por cuenta: la etiqueta se pide con el token del vendedor de esa venta, y no hay forma de unir
+     * PDF de cuentas distintas sin sumar una librería. Lo que quedó sin cuenta (de antes de las cuentas
+     * múltiples) es de la principal. Con `?cuentaId=` sale el de esa cuenta; sin él, si los envíos son de
+     * una sola cuenta sale ése y, si son de varias, un 409 con el reparto para pedir uno por cuenta.
+     */
+    const porCuenta = new Map();
+    for (const p of propios) {
+      if (!p.envioId) continue;
+      const id = p.mlAccountId || cuentas[0].id;
+      if (!porCuenta.has(id)) porCuenta.set(id, new Set());
+      porCuenta.get(id).add(p.envioId);
+    }
+    let elegida = req.query.cuentaId ? Number(req.query.cuentaId) : null;
+    if (elegida && !cuentas.some((c) => c.id === elegida)) {
+      return res.status(404).json({ message: 'Esa cuenta de Mercado Libre no existe en tu negocio.' });
+    }
+    if (!elegida) {
+      if (porCuenta.size > 1) {
+        return res.status(409).json({
+          message: 'Esos envíos son de varias cuentas de Mercado Libre: pedí las etiquetas de a una cuenta.',
+          codigo: 'VARIAS_CUENTAS',
+          cuentas: [...porCuenta].map(([id, envios]) => ({
+            cuentaId: id, nombre: cuentasMl.nombreDe(cuentas.find((c) => c.id === id)), envioIds: [...envios],
+          })),
+        });
+      }
+      [elegida] = [...porCuenta.keys()];
+    }
+    const cuenta = cuentas.find((c) => c.id === elegida);
+    const ids = [...(porCuenta.get(elegida) || [])];
+    if (!ids.length) {
+      return res.status(404).json({ message: 'Ninguno de esos envíos es de esa cuenta.' });
+    }
+    if (!cuenta.refreshToken) {
+      return res.status(409).json({
+        message: 'No hay ninguna cuenta de Mercado Libre conectada. Conectala en Integraciones.',
       });
     }
 
@@ -213,6 +251,7 @@ const getEtiquetas = async (req, res, next) => {
       `inline; filename="etiquetas-${ids.length}.pdf"`);
     // Para que la pantalla pueda avisar si alguno quedó afuera sin abrir el PDF.
     res.setHeader('X-Etiquetas', String(ids.length));
+    res.setHeader('X-Cuenta', String(cuenta.id));
     return res.send(pdf);
   } catch (e) {
     if (e.status) return res.status(e.status).json({ message: e.message });
@@ -236,10 +275,23 @@ const getEtiquetas = async (req, res, next) => {
  */
 const postSincronizar = async (req, res, next) => {
   try {
-    const r = await mlPedidos.reconciliarEnvios(req.auth.businessId, {
-      forzar: req.query.forzar === '1' || req.body?.forzar === true,
+    const forzar = req.query.forzar === '1' || req.body?.forzar === true;
+    // Se reconcilia una cuenta (`?cuentaId=`) o, sin pedirla, todas las del negocio: la jornada las mezcla.
+    const cuentaId = req.query.cuentaId ?? null;
+    if (cuentaId) return res.json(await mlPedidos.reconciliarEnvios(req.auth.businessId, { forzar, cuentaId }));
+    const todas = await cuentasMl.cuentasDelNegocio(req.auth.businessId);
+    if (todas.length < 2) return res.json(await mlPedidos.reconciliarEnvios(req.auth.businessId, { forzar }));
+    const resultados = [];
+    for (const c of todas) resultados.push(await mlPedidos.reconciliarEnvios(req.auth.businessId, { forzar, cuentaId: c.id }).catch((e) => ({ omitido: true, motivo: 'error', error: e.message })));
+    // Un solo contestar: los cambios se suman y, si alguna cuenta falló, se dice.
+    const hechas = resultados.filter((r) => !r.omitido);
+    const cambios = {};
+    for (const r of hechas) for (const [k, v] of Object.entries(r.cambios || {})) cambios[k] = (cambios[k] || 0) + (Number(v) || 0);
+    return res.json({
+      omitido: !hechas.length, motivo: hechas.length ? undefined : resultados[0]?.motivo,
+      sincronizadoEn: hechas[0]?.sincronizadoEn, cambios, errores: hechas.reduce((n, r) => n + (r.errores || 0), 0),
+      cuentas: resultados.length,
     });
-    res.json(r);
   } catch (e) {
     if (e.status) return res.status(e.status).json({ message: e.message });
     next(e);

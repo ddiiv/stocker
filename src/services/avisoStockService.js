@@ -23,7 +23,7 @@
  *    cada venta sería pedir cientos de productos para actualizar uno.
  */
 
-const { ProductVariant, PackComponente, MercadoLibreAccount } = require('../models');
+const { ProductVariant, PackComponente } = require('../models');
 const { log } = require('../utils/logger');
 
 // El nombre de la variable es el de siempre: ya estaba puesta en los deploys.
@@ -85,15 +85,16 @@ async function conLosPacksQueLosUsan(skus, businessId) {
   }
 }
 
-/** Los canales que este negocio tiene conectados y con la sincronización prendida. */
+/** Los canales que este negocio tiene conectados y con la sincronización prendida (uno por cuenta de ML). */
 async function canalesDe(businessId) {
   const ml = require('./mercadolibreService');
   const salida = [];
 
   if (ml.estaConfigurado()) {
-    const cuenta = await MercadoLibreAccount.findOne({ where: { businessId } });
-    if (cuenta && cuenta.syncActiva !== false && cuenta.refreshToken) {
-      salida.push({ nombre: 'mercadolibre', sincronizar: (skus) => ml.sincronizarStock(businessId, { skus }) });
+    for (const cuenta of await ml.cuentasDelNegocio(businessId, { soloActivas: true })) {
+      if (cuenta.syncActiva !== false && cuenta.refreshToken) {
+        salida.push({ nombre: 'mercadolibre', cuentaId: cuenta.id, sincronizar: (skus) => ml.sincronizarStock(businessId, { skus, cuentaId: cuenta.id }) });
+      }
     }
   }
 
@@ -119,7 +120,7 @@ async function vaciar(businessId) {
       const r = await canal.sincronizar(skus);
       if (r?.resumen?.actualizados || r?.resumen?.errores) {
         log.info(canal.nombre, 'sincronización automática', {
-          businessId, skus: skus.length,
+          businessId, cuenta: canal.cuentaId, skus: skus.length,
           actualizados: r.resumen.actualizados, errores: r.resumen.errores,
         });
       }
@@ -130,7 +131,7 @@ async function vaciar(businessId) {
        * botón de sincronizar a mano sigue estando para cuando se resuelvan.
        */
       log.warn(canal.nombre, 'no se pudo sincronizar automáticamente', {
-        businessId, motivo: e.message?.slice(0, 200),
+        businessId, cuenta: canal.cuentaId, motivo: e.message?.slice(0, 200),
       });
     }
   }

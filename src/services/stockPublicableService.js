@@ -11,6 +11,7 @@
 
 const { Product, ProductVariant, VariantStock } = require('../models');
 const packService = require('./packService');
+const cuentasMl = require('./mercadolibreCuentasService');
 const { NO_ES_FERIA } = require('../utils/feria');
 
 /*
@@ -20,25 +21,32 @@ const { NO_ES_FERIA } = require('../utils/feria');
  * anunciar cero unidades de algo que se vende igual, o peor, pisar la
  * publicación de su equivalente del catálogo normal.
  */
-function variantesPublicables(businessId, { soloActivas = false } = {}) {
+/*
+ * Con `cuenta` (una cuenta de ML), sólo los productos que se publican en ella: los asignados a esa cuenta, o, si
+ * no tienen asignación, los de la principal. Sin `cuenta` (Jumpseller, la tienda) son todos, como siempre.
+ */
+async function variantesPublicables(businessId, { soloActivas = false, cuenta = null } = {}) {
   const where = soloActivas ? { activo: true } : {};
-  return ProductVariant.findAll({
+  const variantes = await ProductVariant.findAll({
     where,
     include: [{
       model: Product, as: 'producto', required: true,
       where: { businessId, activo: true, ...NO_ES_FERIA },
     }],
   });
+  if (!cuenta) return variantes;
+  const va = await cuentasMl.productosDeLaCuenta(cuenta);
+  return variantes.filter((v) => va(v.producto.id));
 }
 
 /*
  * Cuánto le toca publicar a cada variante: lo disponible en los locales que
- * abastecen online, menos su margen de seguridad.
+ * abastecen online, menos su margen de seguridad y el colchón de la cuenta.
  *
  * El stock de todas las variantes sale en una sola consulta: preguntarlo de a
  * una eran tantas idas a la base como artículos publicados.
  */
-async function cantidadesPublicables(businessId, locales, variantes) {
+async function cantidadesPublicables(businessId, locales, variantes, { colchon = 0 } = {}) {
   const filasStock = await VariantStock.findAll({
     where: { businessId, locationId: locales.map((l) => l.id) },
     attributes: ['productVariantId', 'stock', 'reservado'],
@@ -76,7 +84,8 @@ async function cantidadesPublicables(businessId, locales, variantes) {
     // El negativo se publica como cero: lo que quedó en -3 no tiene nada para
     // despachar, y mandarlo a ML sería pedirle que ofrezca deuda.
     const hay = Math.max(0, disponible.get(v.id) || 0);
-    salida.set(v.id, { disponible: hay, margen, cantidad: Math.max(0, hay - margen) });
+    // El colchón es de la cuenta (no de la variante): unidades que quedan para la cuenta principal.
+    salida.set(v.id, { disponible: hay, margen, cantidad: Math.max(0, hay - margen - colchon) });
   }
   return salida;
 }

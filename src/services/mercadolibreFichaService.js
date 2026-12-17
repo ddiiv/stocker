@@ -351,8 +351,8 @@ async function obtenerFicha(businessId, skuAgrupador) {
   return { skuAgrupador, ...fichaPlana(f), guardada: Boolean(f) };
 }
 
-const headersDe = async (businessId) => {
-  const cuenta = await pub().cuentaDe(businessId);
+const headersDe = async (businessId, cuentaId = null) => {
+  const cuenta = await pub().cuentaDe(businessId, cuentaId);
   return { Authorization: `Bearer ${await ml.tokenValido(cuenta)}` };
 };
 
@@ -360,17 +360,17 @@ const headersDe = async (businessId) => {
  *  Un AxiosError ya trae `status` (el de ML): no es propio, y un 401 de ML no puede salir como 401 de Stocker (cierra la sesión). */
 const errorDeML = (e) => (e.status && !e.isAxiosError ? e : Object.assign(new Error(pub().textoDeError(e)), { status: e.response?.status === 404 ? 404 : 502 }));
 
-async function buscarCategoriasDe(businessId, q, { http } = {}) {
+async function buscarCategoriasDe(businessId, q, { http, cuentaId = null } = {}) {
   const texto = String(q ?? '').trim();
   if (!texto || texto.length > 120) throw error400('Escribí qué vendés (hasta 120 caracteres) para buscar la categoría.');
-  const headers = await headersDe(businessId);
+  const headers = await headersDe(businessId, cuentaId);
   try { return await buscarCategorias(texto, headers, http); } catch (e) { throw errorDeML(e); }
 }
 
-async function categoriaDe(businessId, categoriaId, { http } = {}) {
+async function categoriaDe(businessId, categoriaId, { http, cuentaId = null } = {}) {
   const id = String(categoriaId ?? '').trim().toUpperCase();
   if (!/^MLA\d+$/.test(id)) throw error400('La categoría es un id como MLA1234.');
-  const headers = await headersDe(businessId);
+  const headers = await headersDe(businessId, cuentaId);
   try {
     const c = await leerCategoria(id, headers, http);
     return { categoriaId: c.id, nombre: c.nombre, ruta: c.ruta, tipoPropuesto: c.tipoPropuesto, maxFotos: c.maxFotos, atributos: c.atributos };
@@ -385,7 +385,7 @@ const fichaInvalida = (campos) => Object.assign(new Error('La ficha tiene valore
  * que bloquea); lo que se rechaza es un valor que ML no aceptaría. Lo que el cuerpo no trae queda como estaba.
  * Cambiar de categoría descarta los atributos que la nueva no tiene y dice cuáles.
  */
-async function guardarFicha(businessId, skuAgrupador, cuerpo, { http } = {}) {
+async function guardarFicha(businessId, skuAgrupador, cuerpo, { http, cuentaId = null } = {}) {
   await exigirProducto(businessId, skuAgrupador);
   const c = cuerpo && typeof cuerpo === 'object' ? cuerpo : {};
   if (!['ropa', 'otros'].includes(c.tipo)) throw fichaInvalida({ tipo: 'El tipo es ropa u otros.' });
@@ -400,7 +400,7 @@ async function guardarFicha(businessId, skuAgrupador, cuerpo, { http } = {}) {
     const categoriaId = String(c.categoriaId ?? '').trim().toUpperCase();
     if (!/^MLA\d+$/.test(categoriaId)) throw fichaInvalida({ categoriaId: 'Elegí la categoría de Mercado Libre (un id como MLA1234).' });
     try {
-      categoria = await leerCategoria(categoriaId, await headersDe(businessId), http);
+      categoria = await leerCategoria(categoriaId, await headersDe(businessId, cuentaId), http);
     } catch (e) {
       if (e.response?.status === 404) throw fichaInvalida({ categoriaId: 'Esa categoría no existe en Mercado Libre.' });
       throw errorDeML(e);

@@ -35,6 +35,7 @@
 const axios = require('axios');
 const { Op } = require('sequelize');
 const { MercadoLibreAccount, PedidoPlataforma } = require('../models');
+const { filtroDeCuenta } = require('./mercadolibreCuentasService');
 const ml = require('./mercadolibreService');
 // Las consultas van por ml.httpML (timeout y agente propios): axios suelto espera para siempre.
 const cola = require('./colaVentasOnlineService');
@@ -129,6 +130,8 @@ function payloadDeOrden(cuenta, orden) {
   return {
     businessId: cuenta.businessId,
     plataforma: 'mercadolibre',
+    // De qué cuenta entró: sale de la cuenta que atendió el aviso, nunca de la orden.
+    mlAccountId: cuenta.id,
     pedidoExterno: String(orden.id),
     total: Number(orden.total_amount) || null,
     comprador: {
@@ -640,8 +643,8 @@ async function manejarFlexHandshake(cuenta, shipmentId) {
  * Se cuentan y se informan igual. Un salteo silencioso deja a quien importa
  * creyendo que trajo todo.
  */
-async function importarPedidos(businessId, { desde = null, dias = 7, tope = 200, onProgreso = null } = {}) {
-  const cuenta = await MercadoLibreAccount.findOne({ where: { businessId } });
+async function importarPedidos(businessId, { desde = null, dias = 7, tope = 200, onProgreso = null, cuentaId = null } = {}) {
+  const cuenta = await ml.cuentaDe(businessId, cuentaId);
   if (!cuenta) {
     const e = new Error('No hay una cuenta de Mercado Libre conectada.');
     e.status = 400;
@@ -919,8 +922,8 @@ const TOPE_ABIERTOS = 150;
 const DIAS_HACIA_ATRAS = 365;
 const reconciliando = new Map();
 
-async function reconciliarEnvios(businessId, { forzar = false } = {}) {
-  const cuenta = await MercadoLibreAccount.findOne({ where: { businessId } });
+async function reconciliarEnvios(businessId, { forzar = false, cuentaId = null } = {}) {
+  const cuenta = await ml.cuentaDe(businessId, cuentaId);
   if (!cuenta || !cuenta.refreshToken) return { omitido: true, motivo: 'sin_cuenta' };
 
   const ultima = cuenta.ultimaSyncEnvios ? new Date(cuenta.ultimaSyncEnvios).getTime() : 0;
@@ -930,14 +933,14 @@ async function reconciliarEnvios(businessId, { forzar = false } = {}) {
   }
 
   /*
-   * Una por negocio a la vez. El barrido y dos pestañas abiertas pueden pedir
+   * Una por cuenta a la vez. El barrido y dos pestañas abiertas pueden pedir
    * la reconciliación juntos; encimadas, le pedirían a ML lo mismo tres veces.
    * El que llega segundo espera el resultado del primero.
    */
-  const enCurso = reconciliando.get(businessId);
+  const enCurso = reconciliando.get(cuenta.id);
   if (enCurso) return enCurso;
-  const promesa = reconciliar(cuenta).finally(() => reconciliando.delete(businessId));
-  reconciliando.set(businessId, promesa);
+  const promesa = reconciliar(cuenta).finally(() => reconciliando.delete(cuenta.id));
+  reconciliando.set(cuenta.id, promesa);
   return promesa;
 }
 
@@ -954,7 +957,8 @@ async function reconciliar(cuenta) {
 
   const cambios = { actualizados: 0, cancelados: 0, despachados: 0, nuevos: 0 };
   let errores = 0;
-  const donde = { businessId: cuenta.businessId, plataforma: 'mercadolibre' };
+  // Sólo los pedidos de ESTA cuenta: con el token de otra, ML no los encuentra.
+  const donde = { businessId: cuenta.businessId, plataforma: 'mercadolibre', ...await filtroDeCuenta(cuenta) };
   const desde = new Date(Date.now() - DIAS_HACIA_ATRAS * 86400000);
 
   // ── 1. Lo abierto ──────────────────────────────────────────────

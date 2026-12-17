@@ -25,6 +25,7 @@ const crypto = require('crypto');
 const https = require('https');
 const axios = require('axios');
 const { MercadoLibreAccount, MercadoLibreLink, ProductVariant, Product, VariantStock } = require('../models');
+const cuentas = require('./mercadolibreCuentasService');
 const stockService = require('./stockService');
 const packService = require('./packService');
 const { variantesPublicables, cantidadesPublicables } = require('./stockPublicableService');
@@ -181,8 +182,12 @@ function generarPkce() {
   return { verifier, challenge };
 }
 
-function firmarState(businessId, verifier = null) {
-  const payload = { tipo: 'ml_oauth', businessId };
+/*
+ * `intencion` dice para qué se autoriza: 'nueva' (sumar una cuenta) o el id de la cuenta que se reconecta.
+ * Va firmada con el resto: el callback no puede decidir por su cuenta qué cuenta pisar.
+ */
+function firmarState(businessId, verifier = null, intencion = 'nueva') {
+  const payload = { tipo: 'ml_oauth', businessId, i: intencion === 'nueva' ? 'nueva' : Number(intencion) };
   if (verifier) payload.v = verifier;
   return signToken(payload, { expiresIn: '10m' });
 }
@@ -195,20 +200,22 @@ function leerState(state) {
     if (!businessId) return null;
     // El verifier puede no estar: un state emitido antes de que existiera PKCE
     // y usado dentro de sus diez minutos. Se deja pasar sin él.
-    return { businessId, verifier: payload.v || null };
+    // Un state anterior a las cuentas múltiples no trae intención: es 'nueva'.
+    const intencion = Number.isInteger(payload.i) && payload.i > 0 ? payload.i : 'nueva';
+    return { businessId, verifier: payload.v || null, intencion };
   } catch {
     return null; // firma inválida, vencido o manipulado
   }
 }
 
-function urlAutorizacion(businessId) {
+function urlAutorizacion(businessId, { intencion = 'nueva' } = {}) {
   const c = config();
   const pkce = usaPkce() ? generarPkce() : null;
   const params = new URLSearchParams({
     response_type: 'code',
     client_id:     c.clientId,
     redirect_uri:  c.redirectUri,
-    state:         firmarState(businessId, pkce?.verifier || null),
+    state:         firmarState(businessId, pkce?.verifier || null, intencion),
   });
   if (pkce) {
     params.set('code_challenge', pkce.challenge);
@@ -218,7 +225,7 @@ function urlAutorizacion(businessId) {
 }
 
 /** Canjea el `code` del callback por tokens y guarda la cuenta. */
-async function conectarConCodigo({ businessId, code, verifier = null }) {
+async function conectarConCodigo({ businessId, code, verifier = null, intencion = 'nueva' }) {
   const c = config();
   const cuerpo = {
     grant_type:    'authorization_code',
@@ -247,21 +254,50 @@ async function conectarConCodigo({ businessId, code, verifier = null }) {
     tokenExpiraEn: new Date(Date.now() + (data.expires_in || 21600) * 1000),
     ultimoError:   null,
   };
+  if (!valores.mlUserId) throw Object.assign(new Error('Mercado Libre no dijo qué cuenta se autorizó. Reintentá.'), { status: 502 });
 
-  // Un negocio = una sola cuenta de ML (la tabla tiene businessId único).
-  // Si ya había una conectada, reconectar la reemplaza; dejamos registro en el
-  // log porque cambiar de cuenta invalida los vínculos SKU↔publicación viejos.
-  const existente = await MercadoLibreAccount.findOne({ where: { businessId } });
-  if (existente && existente.mlUserId && existente.mlUserId !== valores.mlUserId) {
-    // El nickname y el id de ML identifican al vendedor: queda el hecho de que
-    // cambió, que es lo que explica los vínculos SKU↔publicación rotos.
-    log.warn('mercadolibre', 'el negocio cambió de cuenta conectada', { negocio: businessId });
+  /*
+   * Un negocio puede tener varias cuentas: autorizar NO reemplaza la que había.
+   *   · si ese vendedor ya está en este negocio, se reconecta esa fila (tokens nuevos);
+   *   · si está en OTRO negocio, se rechaza: la notificación manda las ventas al negocio de su user_id;
+   *   · si no está, es una cuenta nueva (con tope), o —si se pidió reconectar una— tiene que ser la misma de ML.
+   */
+  const previa = await MercadoLibreAccount.findOne({ where: { mlUserId: valores.mlUserId } });
+  if (previa) {
+    if (previa.businessId !== businessId) {
+      throw Object.assign(new Error('Esa cuenta de Mercado Libre ya está conectada a otro negocio de Stocker.'), { status: 409 });
+    }
+    await previa.update(valores);
+    return previa;
   }
-  if (existente) {
-    await existente.update(valores);
-    return existente;
+
+  if (intencion !== 'nueva') {
+    const objetivo = await MercadoLibreAccount.findOne({ where: { id: intencion, businessId } });
+    if (!objetivo) throw Object.assign(new Error('La cuenta que querías reconectar ya no existe.'), { status: 404 });
+    if (objetivo.mlUserId) {
+      throw Object.assign(new Error(
+        `Autorizaste otra cuenta de Mercado Libre (${valores.nickname || valores.mlUserId}) y no la de ${objetivo.nickname || objetivo.mlUserId}. `
+        + 'Para sumar una cuenta distinta, usá "Agregar cuenta".',
+      ), { status: 409 });
+    }
+    await objetivo.update(valores);
+    return objetivo;
   }
-  return MercadoLibreAccount.create(valores);
+
+  const existentes = await cuentas.cuentasDelNegocio(businessId);
+  if (existentes.length >= cuentas.MAX_CUENTAS_NEGOCIO) {
+    throw Object.assign(new Error(`Un negocio puede conectar hasta ${cuentas.MAX_CUENTAS_NEGOCIO} cuentas de Mercado Libre.`), { status: 409 });
+  }
+  try {
+    return await MercadoLibreAccount.create({
+      ...valores, tipo: 'propia', prioridad: existentes.length ? Math.max(...existentes.map((c) => c.prioridad || 1)) + 1 : 1,
+    });
+  } catch (e) {
+    if (e.name === 'SequelizeUniqueConstraintError') {
+      throw Object.assign(new Error('Esa cuenta de Mercado Libre ya está conectada.'), { status: 409 });
+    }
+    throw e;
+  }
 }
 
 const MARGEN_RENOVACION_MS = 5 * 60 * 1000; // renovamos 5 min antes de que expire
@@ -789,14 +825,33 @@ function quitarReclamadas(porSku, manuales) {
 async function conservarVinculo(businessId, viejo, nuevo) {
   const [renombrados] = await MercadoLibreLink.update({ sku: nuevo }, { where: { businessId, sku: viejo } });
   if (renombrados) return;
-  const cuenta = await MercadoLibreAccount.findOne({ where: { businessId } });
-  if (!cuenta) return;
-  const destino = (await destinosDeLaCuenta(cuenta, businessId)).porSku.get(viejo);
-  if (!destino) return;
-  await MercadoLibreLink.findOrCreate({
-    where: { businessId, sku: nuevo },
-    defaults: { businessId, sku: nuevo, mlItemId: destino.mlItemId, mlVariationId: destino.mlVariationId, titulo: destino.titulo || null },
-  });
+  for (const cuenta of await cuentas.cuentasDelNegocio(businessId)) {
+    const destino = (await destinosDeLaCuenta(cuenta, businessId)).porSku.get(viejo);
+    if (!destino) continue;
+    await guardarVinculo(cuenta, nuevo, { mlItemId: destino.mlItemId, mlVariationId: destino.mlVariationId, titulo: destino.titulo || null });
+  }
+}
+
+/*
+ * Crea el vínculo SKU↔publicación de una cuenta, o devuelve el que ya tenía. `actualizar` lo pisa con los valores.
+ * No usa findOrCreate: el filtro de la principal acepta también los vínculos sin cuenta (los de antes).
+ */
+async function guardarVinculo(cuenta, sku, valores, { actualizar = false } = {}) {
+  const businessId = cuenta.businessId;
+  const where = { businessId, sku, ...await cuentas.filtroDeCuenta(cuenta) };
+  const previo = await MercadoLibreLink.findOne({ where });
+  if (previo) {
+    if (actualizar) await previo.update({ ...valores, mlAccountId: cuenta.id });
+    return [previo, false];
+  }
+  return [await MercadoLibreLink.create({ businessId, sku, mlAccountId: cuenta.id, ...valores }), true];
+}
+
+/** La cuenta pedida (o la principal), o un 400 que dice qué hacer si el negocio no tiene ninguna. */
+async function cuentaConectada(businessId, cuentaId = null) {
+  const cuenta = await cuentas.cuentaDe(businessId, cuentaId);
+  if (!cuenta) throw Object.assign(new Error('No hay una cuenta de MercadoLibre conectada.'), { status: 400 });
+  return cuenta;
 }
 
 async function destinosDeLaCuenta(cuenta, businessId, { incluirFinalizadas = false } = {}) {
@@ -809,13 +864,18 @@ async function destinosDeLaCuenta(cuenta, businessId, { incluirFinalizadas = fal
    * una publicación que la búsqueda no trajo (por ejemplo, finalizada), se la
    * pide aparte para saber su estado y su link.
    */
-  const manuales = await MercadoLibreLink.findAll({ where: { businessId } });
+  const manuales = await MercadoLibreLink.findAll({ where: { businessId, ...await cuentas.filtroDeCuenta(cuenta) } });
   const traidas = new Set(publicaciones.map((p) => String(p.id)));
   const faltantes = [...new Set(manuales.map((l) => String(l.mlItemId)).filter((id) => !traidas.has(id)))];
   if (faltantes.length) publicaciones.push(...await traerItems(faltantes, headersMl));
 
-  const candidatas = candidatasPorSku(publicaciones);
-  const porSku = mapearPorSku(publicaciones);
+  /*
+   * En la cuenta de un revendedor sólo valen las publicaciones vinculadas a mano: él tiene las suyas, y que una
+   * tenga el mismo SKU que un producto de Stocker no la hace nuestra (se la pisaría o se la pondría en cero).
+   */
+  const soloVinculadas = cuenta.tipo === 'revendedor';
+  const candidatas = soloVinculadas ? new Map() : candidatasPorSku(publicaciones);
+  const porSku = soloVinculadas ? new Map() : mapearPorSku(publicaciones);
   const todasLasCandidatas = publicaciones.flatMap(candidatasDeItem);
   for (const l of manuales) {
     const encontrada = todasLasCandidatas.find((c) => c.mlItemId === String(l.mlItemId)
@@ -847,9 +907,8 @@ async function destinosDeLaCuenta(cuenta, businessId, { incluirFinalizadas = fal
  * Sin stock no tiene sentido: ML la vuelve a pausar en el acto. La excepción es
  * Full, donde el stock lo tiene ML en sus depósitos.
  */
-async function reactivar(businessId, { mlItemIds }) {
-  const cuenta = await MercadoLibreAccount.findOne({ where: { businessId } });
-  if (!cuenta) throw Object.assign(new Error('No hay una cuenta de MercadoLibre conectada.'), { status: 400 });
+async function reactivar(businessId, { mlItemIds, cuentaId = null }) {
+  const cuenta = await cuentaConectada(businessId, cuentaId);
   const ids = [...new Set((mlItemIds || []).map((x) => String(x || '').trim()).filter(Boolean))].slice(0, 50);
   if (!ids.length) throw Object.assign(new Error('No hay publicaciones para reactivar.'), { status: 400 });
 
@@ -858,8 +917,8 @@ async function reactivar(businessId, { mlItemIds }) {
   const items = await traerItems(ids, headers);
 
   const locales = await stockService.localesQueAbastecenOnline(businessId);
-  const variantes = await variantesPublicables(businessId, { soloActivas: true });
-  const cantidades = locales.length ? await cantidadesPublicables(businessId, locales, variantes) : new Map();
+  const variantes = await variantesPublicables(businessId, { soloActivas: true, cuenta });
+  const cantidades = locales.length ? await cantidadesPublicables(businessId, locales, variantes, { colchon: await cuentas.colchonDe(cuenta) }) : new Map();
   const porSkuStocker = new Map(variantes.map((v) => [v.sku, v]));
   const cantidadDe = (sku) => {
     const v = sku ? porSkuStocker.get(sku) : null;
@@ -913,9 +972,8 @@ async function reactivar(businessId, { mlItemIds }) {
  * republicación por publicación, y republicar es volver a ponerla a la venta
  * con lo que eso implica.
  */
-async function republicar(businessId, { mlItemId }) {
-  const cuenta = await MercadoLibreAccount.findOne({ where: { businessId } });
-  if (!cuenta) throw Object.assign(new Error('No hay una cuenta de MercadoLibre conectada.'), { status: 400 });
+async function republicar(businessId, { mlItemId, cuentaId = null }) {
+  const cuenta = await cuentaConectada(businessId, cuentaId);
   const locales = await stockService.localesQueAbastecenOnline(businessId);
   if (!locales.length) {
     throw Object.assign(
@@ -942,8 +1000,8 @@ async function republicar(businessId, { mlItemId }) {
     );
   }
 
-  const variantes = await variantesPublicables(businessId, { soloActivas: true });
-  const cantidades = await cantidadesPublicables(businessId, locales, variantes);
+  const variantes = await variantesPublicables(businessId, { soloActivas: true, cuenta });
+  const cantidades = await cantidadesPublicables(businessId, locales, variantes, { colchon: await cuentas.colchonDe(cuenta) });
   const porSkuStocker = new Map(variantes.map((v) => [v.sku, v]));
   const cantidadDe = (sku) => {
     const v = sku ? porSkuStocker.get(sku) : null;
@@ -993,15 +1051,14 @@ async function republicar(businessId, { mlItemId }) {
  * con ese motivo: sin eso, un SKU que en Stocker tiene mercadería y en ML no se
  * está ofreciendo no aparece en ningún lado.
  */
-async function coberturaMl(businessId) {
-  const cuenta = await MercadoLibreAccount.findOne({ where: { businessId } });
-  if (!cuenta) throw Object.assign(new Error('No hay una cuenta de MercadoLibre conectada.'), { status: 400 });
+async function coberturaMl(businessId, { cuentaId = null } = {}) {
+  const cuenta = await cuentaConectada(businessId, cuentaId);
 
   const locales = await stockService.localesQueAbastecenOnline(businessId);
   const { porSku } = await destinosDeLaCuenta(cuenta, businessId, { incluirFinalizadas: true });
-  const variantes = await variantesPublicables(businessId, { soloActivas: true });
+  const variantes = await variantesPublicables(businessId, { soloActivas: true, cuenta });
   const cantidades = locales.length
-    ? await cantidadesPublicables(businessId, locales, variantes)
+    ? await cantidadesPublicables(businessId, locales, variantes, { colchon: await cuentas.colchonDe(cuenta) })
     : new Map();
 
   const porProducto = new Map();
@@ -1081,10 +1138,11 @@ async function coberturaMl(businessId) {
  * @param {object} opts
  * @param {boolean} opts.simular  Si es true, calcula los cambios pero no los envía.
  * @param {string[]} opts.skus    Si viene, sincroniza solo esos SKUs.
+ * @param {number} opts.cuentaId  La cuenta de ML a sincronizar; por defecto, la principal.
  */
-async function sincronizarStock(businessId, { simular = false, skus = null } = {}) {
-  const cuenta = await MercadoLibreAccount.findOne({ where: { businessId } });
-  if (!cuenta) throw Object.assign(new Error('No hay una cuenta de MercadoLibre conectada.'), { status: 400 });
+async function sincronizarStock(businessId, { simular = false, skus = null, cuentaId = null } = {}) {
+  const cuenta = await cuentaConectada(businessId, cuentaId);
+  const filtroLinks = await cuentas.filtroDeCuenta(cuenta);
 
   /*
    * Se publica la suma de los locales que abastecen las ventas online.
@@ -1114,8 +1172,9 @@ async function sincronizarStock(businessId, { simular = false, skus = null } = {
 
   const { token, publicaciones, porSku, multiOrigen } = await destinosDeLaCuenta(cuenta, businessId);
 
-  const variantes = await variantesPublicables(businessId);
-  const cantidades = await cantidadesPublicables(businessId, locales, variantes);
+  // Sólo los productos que van a esta cuenta; con un colchón de unidades que quedan para la principal.
+  const variantes = await variantesPublicables(businessId, { cuenta });
+  const cantidades = await cantidadesPublicables(businessId, locales, variantes, { colchon: await cuentas.colchonDe(cuenta) });
 
   const sincronizados = [];
   const sinPublicacion = [];
@@ -1234,7 +1293,7 @@ async function sincronizarStock(businessId, { simular = false, skus = null } = {
       for (const { v, cantidad, fila } of grupo) {
         await MercadoLibreLink.update(
           { ultimoStockEnviado: cantidad, ultimaSync: new Date(), ultimoError: null },
-          { where: { businessId, sku: v.sku } },
+          { where: { businessId, sku: v.sku, ...filtroLinks } },
         );
         salida.push({ variantId: v.id, fila: { ...fila, estado: sinCambios ? 'sin-cambios' : 'actualizado' } });
       }
@@ -1243,7 +1302,7 @@ async function sincronizarStock(businessId, { simular = false, skus = null } = {
       const detalle = detalleDeError(err);
       const salida = [];
       for (const { v, fila } of grupo) {
-        await MercadoLibreLink.update({ ultimoError: detalle }, { where: { businessId, sku: v.sku } });
+        await MercadoLibreLink.update({ ultimoError: detalle }, { where: { businessId, sku: v.sku, ...filtroLinks } });
         salida.push({ variantId: null, fila: { ...fila, estado: 'error', error: detalle } });
       }
       return salida;
@@ -1290,36 +1349,15 @@ async function sincronizarStock(businessId, { simular = false, skus = null } = {
     await cuenta.update({ ultimaSync: new Date(), ultimoError: null });
 
     /*
-     * Queda anotado en la variante si está sincronizada o no.
-     *
-     * Es lo que después se ve en Stock, al lado del artículo. Sin esto la única
-     * forma de saber si algo está publicado era abrir la sincronización y leer
-     * el listado entero.
-     *
-     * Se escribe de a dos consultas y no de a una por variante: son las mismas
-     * dos sin importar si el catálogo tiene diez artículos o dos mil.
-     *
-     * Hoy guarda una plataforma sola porque hay una sola. Cuando entre
-     * Jumpseller hay que juntar las dos acá, no pisar una con la otra.
+     * Queda anotado en la variante en qué cuentas está sincronizada ('mercadolibre:<id>,...'). Es lo que
+     * después se ve en Stock, al lado del artículo. Cada cuenta toca sólo su marca: la de otra no se pisa.
      */
-    if (sincronizados.length) {
-      await ProductVariant.update(
-        { sincronizadoCon: 'mercadolibre', sincronizadoEn: new Date() },
-        { where: { id: sincronizados } },
-      );
-    }
-    // El que dejó de estar publicado deja de figurar como sincronizado: si no,
-    // una publicación borrada en ML seguiría mostrándose como al día para siempre.
-    if (sinPublicacion.length) {
-      await ProductVariant.update(
-        { sincronizadoCon: null, sincronizadoEn: null },
-        { where: { id: sinPublicacion, sincronizadoCon: 'mercadolibre' } },
-      );
-    }
+    await marcarSincronizadas(cuenta, sincronizados, sinPublicacion);
   }
 
   return {
     simulado: simular,
+    cuentaId: cuenta.id,
     lugares: locales.map((l) => ({ id: l.id, nombre: l.nombre, tipo: l.tipo })),
     publicacionesEncontradas: publicaciones.length,
     skusEnMl: porSku.size,
@@ -1345,22 +1383,63 @@ async function sincronizarStock(businessId, { simular = false, skus = null } = {
  * puerta de entrada, que es la que ya usaba el resto del sistema.
  */
 /*
- * Pone en cero todas las publicaciones de un SKU que se dio de baja. Devuelve
- * los avisos para quien la eliminó (nada, si no estaba publicada).
+ * Escribe la marca `sincronizadoCon` de una cuenta en las variantes: 'mercadolibre:<id>' separadas por coma.
+ *
+ * Se lee y se reescribe por grupos de igual valor (pocas consultas aunque el catálogo sea grande). Dos cuentas
+ * sincronizando a la vez se encolan acá, así una no pisa lo que la otra acaba de escribir. Lo que quedó como
+ * 'mercadolibre' a secas (antes de las cuentas múltiples) es de la principal.
  */
-async function dejarEnCero(businessId, sku) {
-  const cuenta = await MercadoLibreAccount.findOne({ where: { businessId } });
-  if (!cuenta) return [];
-  const { token, porSku, multiOrigen } = await destinosDeLaCuenta(cuenta, businessId);
-  const destino = porSku.get(sku);
-  if (!destino) return [];
+let colaMarcas = Promise.resolve();
+function marcarSincronizadas(cuenta, puestas, quitadas) {
+  const hecho = colaMarcas.then(async () => {
+    const principal = await cuentas.esPrincipal(cuenta);
+    const mia = `mercadolibre:${cuenta.id}`;
+    const aplicar = async (ids, cambiar) => {
+      if (!ids.length) return;
+      const filas = await ProductVariant.findAll({ where: { id: ids }, attributes: ['id', 'sincronizadoCon'] });
+      const grupos = new Map();
+      for (const f of filas) {
+        const marcas = new Set(String(f.sincronizadoCon || '').split(',').map((x) => x.trim()).filter(Boolean));
+        if (principal) marcas.delete('mercadolibre');
+        cambiar(marcas);
+        const nuevo = [...marcas].join(',') || null;
+        if (nuevo === (f.sincronizadoCon || null)) continue;
+        if (!grupos.has(nuevo)) grupos.set(nuevo, []);
+        grupos.get(nuevo).push(f.id);
+      }
+      for (const [valor, lista] of grupos) {
+        await ProductVariant.update(
+          { sincronizadoCon: valor, sincronizadoEn: valor ? new Date() : null },
+          { where: { id: lista } },
+        );
+      }
+    };
+    await aplicar(puestas, (m) => m.add(mia));
+    // El que dejó de estar publicado deja de figurar como sincronizado: si no, una publicación borrada en ML
+    // seguiría mostrándose como al día para siempre.
+    await aplicar(quitadas, (m) => m.delete(mia));
+  });
+  colaMarcas = hecho.catch(() => {});
+  return hecho;
+}
+
+/*
+ * Pone en cero las publicaciones de unos SKU en UNA cuenta (la pausa que ML documenta). Devuelve los avisos
+ * para quien lo pidió: nada si no estaba publicado. En una cuenta de revendedor sólo alcanza lo vinculado.
+ */
+async function dejarEnCeroSkus(cuenta, skus, { nombrar = false } = {}) {
+  const { token, porSku, multiOrigen } = await destinosDeLaCuenta(cuenta, cuenta.businessId);
   const avisos = [];
   const aMandar = [];
-  for (const d of [destino, ...(destino.otras || [])]) {
-    if (!d.editable || (multiOrigen && d.via === 'items')) {
-      avisos.push(`OJO: la publicación ${d.mlItemId} no se puede poner en cero desde Stocker. Pausala a mano: ${d.permalink || enlaceDe(d.mlItemId)}`);
-    } else if (Number(d.stockActual) !== 0) {
-      aMandar.push({ v: { id: null, sku }, destino: d, cantidad: 0, fila: null });
+  for (const sku of skus) {
+    const destino = porSku.get(sku);
+    if (!destino) continue;
+    for (const d of [destino, ...(destino.otras || [])]) {
+      if (!d.editable || (multiOrigen && d.via === 'items')) {
+        avisos.push(`OJO: la publicación ${d.mlItemId} no se puede poner en cero desde Stocker. Pausala a mano: ${d.permalink || enlaceDe(d.mlItemId)}`);
+      } else if (Number(d.stockActual) !== 0) {
+        aMandar.push({ v: { id: null, sku }, destino: d, cantidad: 0, fila: null });
+      }
     }
   }
   let enCero = 0;
@@ -1372,7 +1451,25 @@ async function dejarEnCero(businessId, sku) {
       avisos.push(`OJO: no se pudo poner en cero ${grupo.map((x) => x.destino.mlItemId).join(', ')} en Mercado Libre (${detalleDeError(e)}). Pausala a mano.`);
     }
   }
-  if (enCero) avisos.push(`En Mercado Libre quedó en 0 (pausada): ${enCero} publicación(es).`);
+  if (enCero) avisos.push(`En Mercado Libre quedó en 0 (pausada): ${enCero} publicación(es)${nombrar ? ` de ${cuentas.nombreDe(cuenta)}` : ''}.`);
+  return avisos;
+}
+
+/*
+ * Pone en cero todas las publicaciones de un SKU que se dio de baja, en TODAS las cuentas del negocio.
+ * Devuelve los avisos para quien la eliminó (nada, si no estaba publicada).
+ */
+async function dejarEnCero(businessId, sku) {
+  const todas = await cuentas.cuentasDelNegocio(businessId);
+  const avisos = [];
+  for (const cuenta of todas) {
+    try {
+      avisos.push(...await dejarEnCeroSkus(cuenta, [sku], { nombrar: todas.length > 1 }));
+    } catch (e) {
+      if (todas.length === 1) throw e; // con una sola cuenta, el error sale como siempre
+      avisos.push(`OJO: no se pudo revisar la cuenta ${cuentas.nombreDe(cuenta)} de Mercado Libre (${String(e.message).slice(0, 120)}). Pausá a mano lo que tenga ese SKU.`);
+    }
+  }
   return avisos;
 }
 
@@ -1381,8 +1478,10 @@ function marcarParaSync(businessId, sku) {
 }
 
 module.exports = {
-  quitarReclamadas, conservarVinculo,
-  dejarEnCero,
+  quitarReclamadas, conservarVinculo, guardarVinculo, cuentaConectada,
+  dejarEnCero, dejarEnCeroSkus,
+  // Las cuentas del negocio (ver mercadolibreCuentasService): todo lo que antes buscaba "la cuenta" las pide acá.
+  cuentasDelNegocio: cuentas.cuentasDelNegocio, cuentaPrincipal: cuentas.cuentaPrincipal, cuentaDe: cuentas.cuentaDe,
   httpML,
   enParalelo,
   enlaceDe,

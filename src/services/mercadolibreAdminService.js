@@ -14,7 +14,8 @@
  */
 
 const { Op } = require('sequelize');
-const { MercadoLibreAccount, MercadoLibreLink } = require('../models');
+const { MercadoLibreLink } = require('../models');
+const cuentasMl = require('./mercadolibreCuentasService');
 const stockService = require('./stockService');
 const publicables = require('./stockPublicableService');
 const ml = require('./mercadolibreService');
@@ -49,16 +50,16 @@ function conMotivo(e) {
   return Object.assign(new Error(`Mercado Libre rechazó un pedido (${pedido || 'sin datos'}). ${pub.textoDeError(e)}`), { status: 502 });
 }
 
-async function conectar(businessId) {
-  const cuenta = await MercadoLibreAccount.findOne({ where: { businessId } });
-  if (!cuenta) throw error400('No hay una cuenta de MercadoLibre conectada.');
+async function conectar(businessId, cuentaId = null) {
+  const cuenta = await ml.cuentaConectada(businessId, cuentaId);
   const headers = { Authorization: `Bearer ${await ml.tokenValido(cuenta)}` };
-  return { cuenta, headers, params: await pub.parametros(businessId) };
+  return { cuenta, headers, params: await pub.parametros(businessId, cuenta.id) };
 }
 
+// Las cachés son por cuenta: lo que se lee con el token de una no le sirve a otra.
 function olvidar(businessId, cuenta) {
-  pub.olvidar(`admin:${businessId}:${cuenta.mlUserId}`);
-  pub.olvidar(`publicados:${businessId}`);
+  pub.olvidar(`admin:${cuenta.id}:${cuenta.mlUserId}`);
+  pub.olvidar(`publicados:${cuenta.id}`);
 }
 
 // ── De quién es cada publicación ─────────────────────────────────
@@ -90,10 +91,10 @@ async function itemsPropios(cuenta, headers, lista, tope) {
 // ── El cruce con Stocker ─────────────────────────────────────────
 
 /** Para una publicación (o variación): el vínculo manual manda; si no hay, el SKU. */
-async function cruceDe(businessId) {
+async function cruceDe(businessId, cuenta) {
   const [links, variantes] = await Promise.all([
-    MercadoLibreLink.findAll({ where: { businessId } }),
-    publicables.variantesPublicables(businessId, { soloActivas: true }),
+    cuentasMl.filtroDeCuenta(cuenta).then((f) => MercadoLibreLink.findAll({ where: { businessId, ...f } })),
+    publicables.variantesPublicables(businessId, { soloActivas: true, cuenta }),
   ]);
   const porSku = new Map(variantes.map((v) => [v.sku, v]));
   const manual = new Map(links.map((l) => [`${l.mlItemId}:${l.mlVariationId || ''}`, l.sku]));
@@ -215,20 +216,20 @@ function problemasDe(filas) {
 const buscable = (g) => pub.claveColor([g.nombre, ...g.variantes.flatMap((v) => [v.itemId, v.sku, v.color, v.talle, v.productoTitulo, v.productoSku, v.tela])].filter(Boolean).join(' '));
 
 async function leerGrupos(businessId, cuenta, { fresco = false } = {}) {
-  const clave = `admin:${businessId}:${cuenta.mlUserId}`;
+  const clave = `admin:${cuenta.id}:${cuenta.mlUserId}`;
   if (fresco) pub.olvidar(clave);
   const [destinos, cruce] = await Promise.all([
     pub.conCache(clave, TTL_LISTADO_MS, () => ml.destinosDeLaCuenta(cuenta, businessId)),
-    cruceDe(businessId),
+    cruceDe(businessId, cuenta),
   ]);
   return { destinos, cruce, grupos: agrupar(destinos.publicaciones, cruce, cuenta) };
 }
 
-async function listar(businessId, { buscar = '', conProblemas = false, pagina = 1, porPagina = 20, fresco = false } = {}) {
-  const { cuenta } = await conectar(businessId);
+async function listar(businessId, { buscar = '', conProblemas = false, pagina = 1, porPagina = 20, fresco = false, cuentaId = null } = {}) {
+  const { cuenta } = await conectar(businessId, cuentaId);
   const { destinos, cruce, grupos } = await leerGrupos(businessId, cuenta, { fresco });
   const locales = await stockService.localesQueAbastecenOnline(businessId);
-  const cantidades = locales.length ? await publicables.cantidadesPublicables(businessId, locales, cruce.variantes) : null;
+  const cantidades = locales.length ? await publicables.cantidadesPublicables(businessId, locales, cruce.variantes, { colchon: await cuentasMl.colchonDe(cuenta) }) : null;
   for (const g of grupos) {
     for (const f of g.variantes) {
       f.stockStocker = cantidades && f.variantId ? (cantidades.get(f.variantId)?.cantidad || 0) : null;
@@ -256,8 +257,8 @@ async function listar(businessId, { buscar = '', conProblemas = false, pagina = 
 
 const urlDescripcion = (id) => `${ML_API}/items/${id}/description`;
 
-async function leerDescripcion(businessId, itemId) {
-  const { cuenta, headers } = await conectar(businessId);
+async function leerDescripcion(businessId, itemId, cuentaId = null) {
+  const { cuenta, headers } = await conectar(businessId, cuentaId);
   const [item] = await itemsPropios(cuenta, headers, [itemId]);
   try {
     const { data } = await pub.con429(() => ml.httpML.get(urlDescripcion(item.id), { headers }));
@@ -269,11 +270,11 @@ async function leerDescripcion(businessId, itemId) {
 }
 
 /** El mismo texto a uno o a todo el grupo. Cada ítem es independiente: un error no frena al resto. */
-async function guardarDescripcion(businessId, { itemIds, texto } = {}) {
+async function guardarDescripcion(businessId, { itemIds, texto, cuentaId = null } = {}) {
   const plano = String(texto ?? '').replace(/\r\n?/g, '\n').trim();
   if (!plano) throw error400('La descripción no puede quedar vacía.');
   if (plano.length > TOPE_DESCRIPCION) throw error400(`La descripción no puede pasar de ${TOPE_DESCRIPCION} caracteres.`);
-  const { cuenta, headers } = await conectar(businessId);
+  const { cuenta, headers } = await conectar(businessId, cuentaId);
   const items = await itemsPropios(cuenta, headers, itemIds);
   const resultados = [];
   for (const { id } of items) {
@@ -304,8 +305,8 @@ async function guardarDescripcion(businessId, { itemIds, texto } = {}) {
  * sincronización va a escribirle a la nueva y dejar la otra en 0. Por eso eso
  * se confirma aparte (409 SKU_EN_OTRA).
  */
-async function vincular(businessId, { itemId, mlVariationId = null, variantId, escribirEnMl = false, confirmado = false } = {}) {
-  const { cuenta, headers } = await conectar(businessId);
+async function vincular(businessId, { itemId, mlVariationId = null, variantId, escribirEnMl = false, confirmado = false, cuentaId = null } = {}) {
+  const { cuenta, headers } = await conectar(businessId, cuentaId);
   const [item] = await itemsPropios(cuenta, headers, [itemId]);
   const idItem = String(item.id);
   const idVariacion = mlVariationId ? String(mlVariationId) : null;
@@ -315,7 +316,7 @@ async function vincular(businessId, { itemId, mlVariationId = null, variantId, e
   }
   const { cruce, destinos, grupos } = await leerGrupos(businessId, cuenta, { fresco: true });
   const variante = cruce.variantes.find((v) => v.id === Number(variantId));
-  if (!variante) throw error400('Esa variante no está en Stocker (o está dada de baja).');
+  if (!variante) throw error400('Esa variante no está en Stocker, está dada de baja o su producto no está asignado a esta cuenta de Mercado Libre.');
   const sku = variante.sku;
   /*
    * Una publicación es de UNA tela: sumarle una variante de un producto de otra
@@ -338,12 +339,12 @@ async function vincular(businessId, { itemId, mlVariationId = null, variantId, e
       { status: 409, detalles: { codigo: 'SKU_EN_OTRA' } });
   }
   // La publicación pasa a ser de este SKU: el vínculo que tuviera con otro se va.
-  await MercadoLibreLink.destroy({ where: { businessId, mlItemId: idItem, mlVariationId: idVariacion, sku: { [Op.ne]: sku } } });
-  const valores = { businessId, sku, mlItemId: idItem, mlVariationId: idVariacion, titulo: item.title || item.family_name || null };
-  const [link, nuevo] = await MercadoLibreLink.findOrCreate({ where: { businessId, sku }, defaults: valores });
+  await MercadoLibreLink.destroy({ where: { businessId, ...await cuentasMl.filtroDeCuenta(cuenta), mlItemId: idItem, mlVariationId: idVariacion, sku: { [Op.ne]: sku } } });
+  const valores = { mlItemId: idItem, mlVariationId: idVariacion, titulo: item.title || item.family_name || null };
+  const [link, nuevo] = await ml.guardarVinculo(cuenta, sku, valores);
   if (!nuevo) {
     // El descuento era de la publicación anterior: no se arrastra a otra.
-    await link.update({ ...valores, ...(link.mlItemId !== idItem ? { descuentoPct: null, descuentoHasta: null } : {}), ultimoError: null });
+    await link.update({ ...valores, mlAccountId: cuenta.id, ...(link.mlItemId !== idItem ? { descuentoPct: null, descuentoHasta: null } : {}), ultimoError: null });
   }
 
   let enMl = null;
@@ -367,10 +368,10 @@ async function vincular(businessId, { itemId, mlVariationId = null, variantId, e
 }
 
 /** Quita el vínculo manual de una publicación: vuelve a mandar el SKU que tenga escrito en ML. */
-async function desvincular(businessId, { itemId, mlVariationId = null } = {}) {
-  const { cuenta, headers } = await conectar(businessId);
+async function desvincular(businessId, { itemId, mlVariationId = null, cuentaId = null } = {}) {
+  const { cuenta, headers } = await conectar(businessId, cuentaId);
   const [item] = await itemsPropios(cuenta, headers, [itemId]);
-  const quitados = await MercadoLibreLink.destroy({ where: { businessId, mlItemId: String(item.id), mlVariationId: mlVariationId ? String(mlVariationId) : null } });
+  const quitados = await MercadoLibreLink.destroy({ where: { businessId, ...await cuentasMl.filtroDeCuenta(cuenta), mlItemId: String(item.id), mlVariationId: mlVariationId ? String(mlVariationId) : null } });
   olvidar(businessId, cuenta);
   return { quitados };
 }
@@ -397,11 +398,11 @@ async function largoMaximo(categoriaId, headers) {
  * shortcut: que ML permita renombrar (sobre todo con ventas) no está
  * confirmado: se muestra su error tal cual.
  */
-async function renombrar(businessId, { itemIds, nombre } = {}) {
+async function renombrar(businessId, { itemIds, nombre, cuentaId = null } = {}) {
   const ids = idsLimpios(itemIds);
   const nuevo = String(nombre ?? '').trim().replace(/\s+/g, ' ');
   if (!nuevo) throw error400('Escribí el nombre nuevo.');
-  const { cuenta, headers } = await conectar(businessId);
+  const { cuenta, headers } = await conectar(businessId, cuentaId);
   const items = await itemsPropios(cuenta, headers, ids);
   const { grupos } = await leerGrupos(businessId, cuenta, { fresco: true });
   const grupo = grupos.find((g) => g.variantes.some((v) => v.itemId === ids[0]));
@@ -442,15 +443,15 @@ async function renombrar(businessId, { itemIds, nombre } = {}) {
 
 // ── Pausar y reactivar ───────────────────────────────────────────
 
-async function cambiarEstado(businessId, { itemIds, estado } = {}) {
+async function cambiarEstado(businessId, { itemIds, estado, cuentaId = null } = {}) {
   if (!['paused', 'active'].includes(estado)) throw error400('El estado tiene que ser "paused" o "active".');
-  const { cuenta, headers } = await conectar(businessId);
+  const { cuenta, headers } = await conectar(businessId, cuentaId);
   const items = await itemsPropios(cuenta, headers, itemIds);
   const resultados = [];
   if (estado === 'active') {
     // El mismo camino que la sincronización: sin stock no reactiva, porque ML la volvería a pausar. Toma de a 50.
     for (let i = 0; i < items.length; i += 50) {
-      const r = await ml.reactivar(businessId, { mlItemIds: items.slice(i, i + 50).map((x) => String(x.id)) });
+      const r = await ml.reactivar(businessId, { mlItemIds: items.slice(i, i + 50).map((x) => String(x.id)), cuentaId: cuenta.id });
       resultados.push(...r.resultados.map((x) => ({ itemId: x.mlItemId, ok: x.ok, yaEstaba: Boolean(x.yaEstaba), error: x.error })));
     }
   } else {
@@ -472,10 +473,10 @@ async function cambiarEstado(businessId, { itemIds, estado } = {}) {
 // ── Unificar colores ─────────────────────────────────────────────
 
 /** Sobre las publicaciones elegidas, por producto de Stocker: gana el valor de la mayoría (coloresPublicados). */
-async function unificarColores(businessId, { itemIds } = {}) {
-  const { cuenta, headers } = await conectar(businessId);
+async function unificarColores(businessId, { itemIds, cuentaId = null } = {}) {
+  const { cuenta, headers } = await conectar(businessId, cuentaId);
   const items = await itemsPropios(cuenta, headers, itemIds);
-  const cruce = await cruceDe(businessId);
+  const cruce = await cruceDe(businessId, cuenta);
   const porProducto = new Map();
   for (const item of items) {
     if (item.variations?.length) continue; // modelo viejo: el color es de la variación, no del ítem
@@ -718,16 +719,16 @@ const objetivoPorDefecto = (costo, params) => r2(costo * params.multiplicador + 
  * Con `precio`, qué queda. Sin él, el precio mínimo que deja `quiere` (por
  * defecto costo × multiplicador + packing).
  */
-async function calcular(businessId, { itemId, precio, quiere, extraPct, pesoGramos } = {}) {
+async function calcular(businessId, { itemId, precio, quiere, extraPct, pesoGramos, cuentaId = null } = {}) {
   const pedido = {
     precio: opcionalEnRango(precio, 1, 1e9, 'El precio'),
     quiere: opcionalEnRango(quiere, 1, 1e9, 'Lo que querés que quede'),
     extra: opcionalEnRango(extraPct, 0, 79, 'El extra para descuento'),
     peso: opcionalEnRango(pesoGramos, 1, 100000, 'El peso en gramos'),
   };
-  const { cuenta, headers, params } = await conectar(businessId);
+  const { cuenta, headers, params } = await conectar(businessId, cuentaId);
   const [item] = await itemsPropios(cuenta, headers, [itemId]);
-  const d = datosDe(item, await cruceDe(businessId));
+  const d = datosDe(item, await cruceDe(businessId, cuenta));
   const extra = pedido.extra ?? d.extraPct;
   const evaluar = evaluador({ item, extraPct: extra, params, pesoGramos: pedido.peso ?? params.pesoGramos, mlUserId: cuenta.mlUserId, headers });
   const comun = {
@@ -764,12 +765,12 @@ const cambioPct = (actual, nuevo) => (actual > 0 ? r2((nuevo - actual) / actual 
 const pideConfirmacion = (actual, nuevo) => !(actual > 0) || Math.abs(nuevo - actual) > actual * TOPE_CAMBIO_PCT / 100;
 
 /** Actual contra nuevo, con lo que queda antes y después. Sin `precio`, propone el mínimo para el objetivo por defecto. */
-async function vistaPreviaPrecios(businessId, { cambios, pesoGramos } = {}) {
+async function vistaPreviaPrecios(businessId, { cambios, pesoGramos, cuentaId = null } = {}) {
   const limpios = cambiosLimpios(cambios, TOPE_VISTA_PRECIOS);
   const peso = opcionalEnRango(pesoGramos, 1, 100000, 'El peso en gramos');
-  const { cuenta, headers, params } = await conectar(businessId);
+  const { cuenta, headers, params } = await conectar(businessId, cuentaId);
   const items = await itemsPropios(cuenta, headers, limpios.map((c) => c.itemId), TOPE_VISTA_PRECIOS);
-  const cruce = await cruceDe(businessId);
+  const cruce = await cruceDe(businessId, cuenta);
   const memo = new Map(); // las variantes de un producto pagan lo mismo: se pregunta una vez
   const filas = [];
   for (const [i, item] of items.entries()) {
@@ -817,9 +818,9 @@ async function vistaPreviaPrecios(businessId, { cambios, pesoGramos } = {}) {
  * Valida la tanda ANTES de arrancar el trabajo, contra el precio que ML tiene
  * ahora. Con un solo precio rechazado no se aplica ninguno.
  */
-async function prepararPrecios(businessId, { cambios } = {}) {
+async function prepararPrecios(businessId, { cambios, cuentaId = null } = {}) {
   const limpios = cambiosLimpios(cambios, TOPE_ITEMS);
-  const { cuenta, headers } = await conectar(businessId);
+  const { cuenta, headers } = await conectar(businessId, cuentaId);
   const items = await itemsPropios(cuenta, headers, limpios.map((c) => c.itemId));
   const rechazados = [];
   const plan = items.map((item, i) => {
@@ -850,7 +851,7 @@ async function aplicarPrecios({ businessId, cuenta, headers, plan }, { onProgres
   onProgreso({ total: plan.length, hechos: 0, porItem });
   let hechos = 0;
   // Subir el precio quita en ML nuestro descuento: sin fecha, renovarDescuentos lo vuelve a poner.
-  const reponerDescuento = (itemId) => MercadoLibreLink.update({ descuentoHasta: null }, { where: { businessId, mlItemId: itemId } });
+  const reponerDescuento = async (itemId) => MercadoLibreLink.update({ descuentoHasta: null }, { where: { businessId, ...await cuentasMl.filtroDeCuenta(cuenta), mlItemId: itemId } });
   for (const { item, itemId, precio, anterior } of plan) {
     // Modelo viejo: el precio va en cada variación, todas con su id (la que falte, ML la borra).
     // shortcut: esa forma no está probada con la cuenta; el modelo User Products manda sólo price.

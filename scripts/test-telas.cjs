@@ -66,7 +66,7 @@ const falla = async (fn) => { try { await fn(); return null; } catch (e) { retur
   const idsTela = [];
   const skusVariante = (id) => ProductVariant.findAll({ where: { productId: id }, order: [['id', 'ASC']] }).then((vs) => vs.map((v) => v.sku));
   const [accountReal, trasReal, destinosReal, itemsReal] = [MercadoLibreAccount.findOne, ml.tokenValido, ml.destinosDeLaCuenta, ml.traerItems];
-  const [destroyReal, focReal, marcarReal] = [MercadoLibreLink.destroy, MercadoLibreLink.findOrCreate, ml.marcarParaSync];
+  const [destroyReal, findOneReal, createReal, marcarReal] = [MercadoLibreLink.destroy, MercadoLibreLink.findOne, MercadoLibreLink.create, ml.marcarParaSync];
 
   try {
     chk('entra la cuenta demo', 200, (await pedir('POST', '/auth/login', { email: negocio.email, password: 'Demo2026!!' })).status);
@@ -203,13 +203,15 @@ const falla = async (fn) => { try { await fn(); return null; } catch (e) { retur
     const mkItem = (id, sku) => ({ id, seller_id: 77, family_name: 'QA Buzo Oslo', category_id: 'MLA1', status: 'active', listing_type_id: 'gold_special', price: 1, available_quantity: 1,
       attributes: [{ id: 'SELLER_SKU', value_name: sku }] });
     const items = { MLA101: mkItem('MLA101', rustico.sku), MLA102: mkItem('MLA102', 'LIBRE') };
-    MercadoLibreAccount.findOne = async () => ({ businessId: negocio.id, mlUserId: '77', publicarConfig: null });
+    MercadoLibreAccount.findOne = async () => ({ id: 1, businessId: negocio.id, mlUserId: '77', publicarConfig: null });
     ml.tokenValido = async () => 't';
     ml.traerItems = async (idsItem) => idsItem.map((i) => items[i]).filter(Boolean);
     ml.destinosDeLaCuenta = async () => ({ publicaciones: Object.values(items), porSku: new Map([[rustico.sku, { mlItemId: 'MLA101' }]]) });
     const guardados = [];
     MercadoLibreLink.destroy = async () => 0;
-    MercadoLibreLink.findOrCreate = async ({ defaults }) => { guardados.push([defaults.sku, defaults.mlItemId]); return [{}, true]; };
+    // guardarVinculo busca el vínculo de la cuenta y, si no está, lo crea.
+    MercadoLibreLink.findOne = async () => null;
+    MercadoLibreLink.create = async (v) => { guardados.push([v.sku, v.mlItemId]); return {}; };
     ml.marcarParaSync = () => {};
     const rechazo = await falla(() => admin.vincular(negocio.id, { itemId: 'MLA102', variantId: frizado.id }));
     chk('un producto frizado a una publicación rústica: 409 claro', [409, 'TELA_DISTINTA', 'Esta publicación es de tela Rústico; este producto es de tela Frizado.'],
@@ -220,7 +222,7 @@ const falla = async (fn) => { try { await fn(); return null; } catch (e) { retur
     chk('de la misma tela sí se vincula', [[rustico2.sku, 'MLA102']], guardados);
     const grupos = (await admin.listar(negocio.id, { fresco: true, buscar: 'QA Buzo Oslo' })).grupos;
     chk('Mis publicaciones muestra la tela del producto vinculado', 'Rústico', grupos[0]?.variantes.find((v) => v.itemId === 'MLA101')?.tela);
-    Object.assign(MercadoLibreLink, { destroy: destroyReal, findOrCreate: focReal });
+    Object.assign(MercadoLibreLink, { destroy: destroyReal, findOne: findOneReal, create: createReal });
 
     tit('11. MERCADO LIBRE: TÍTULO Y ATRIBUTO AL PUBLICAR (SIN RED)');
     const itemModelo = { id: 'MLA1', seller_id: 77, title: 'Buzo modelo', domain_id: 'MLA-SWEATSHIRTS', category_id: 'MLA1', listing_type_id: 'gold_special',
@@ -253,7 +255,7 @@ const falla = async (fn) => { try { await fn(); return null; } catch (e) { retur
     chk('un producto sin tela deja lo del modelo', [{ id: 'FABRIC_TYPE', value_name: 'Algodón' }], atributosItem(null, conFicha).filter((a) => a.id === 'FABRIC_TYPE'));
   } finally {
     MercadoLibreAccount.findOne = accountReal; ml.tokenValido = trasReal; ml.destinosDeLaCuenta = destinosReal; ml.traerItems = itemsReal;
-    Object.assign(MercadoLibreLink, { destroy: destroyReal, findOrCreate: focReal }); ml.marcarParaSync = marcarReal;
+    Object.assign(MercadoLibreLink, { destroy: destroyReal, findOne: findOneReal, create: createReal }); ml.marcarParaSync = marcarReal;
     // Sólo lo que creó esta prueba, por id exacto.
     const prods = idsProducto.filter(Boolean);
     const extra = await ProductVariant.findAll({ where: { businessId: negocio.id, sku: 'QA-TELA-ZZ-NEGM' }, attributes: ['id'] });

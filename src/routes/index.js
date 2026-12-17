@@ -547,6 +547,13 @@ r.post  ('/mercadolibre/notificaciones', mlCtrl.notificacion);
 r.get   ('/mercadolibre/status',      requireAuth, requirePermission('integraciones','ver'),    mlCtrl.status);
 r.get   ('/mercadolibre/auth-url',    requireAuth, requirePermission('integraciones','editar'), requireFeature(FEATURES.ECOMMERCE), mlCtrl.authUrl);
 r.delete('/mercadolibre/disconnect',  requireAuth, requirePermission('integraciones','editar'), mlCtrl.disconnect);
+// Varias cuentas de ML por negocio. Las rutas que operan sobre una cuenta aceptan `?cuentaId=` (por defecto, la principal).
+r.get   ('/mercadolibre/cuentas',     requireAuth, requirePermission('integraciones','ver'),    mlCtrl.listarCuentas);
+r.patch ('/mercadolibre/cuentas/:id', requireAuth, requirePermission('integraciones','editar'), mlCtrl.actualizarCuenta);
+r.delete('/mercadolibre/cuentas/:id', requireAuth, requirePermission('integraciones','editar'), mlCtrl.disconnect);
+// En qué cuentas se publica un producto (hasta 3; sin asignar, sólo la principal).
+r.get   ('/mercadolibre/productos/:id/cuentas', requireAuth, requirePermission('integraciones','ver'),    mlCtrl.productoCuentas);
+r.put   ('/mercadolibre/productos/:id/cuentas', requireAuth, requirePermission('integraciones','editar'), mlCtrl.guardarProductoCuentas);
 r.get   ('/mercadolibre/preview',     requireAuth, requirePermission('integraciones','ver'),    mlCtrl.preview);
 r.get   ('/mercadolibre/cobertura',   requireAuth, requirePermission('integraciones','ver'),    mlCtrl.cobertura);
 r.post  ('/mercadolibre/republicar',  requireAuth, requirePermission('integraciones','editar'), requireFeature(FEATURES.ECOMMERCE), mlCtrl.republicar);

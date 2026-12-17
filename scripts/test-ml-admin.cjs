@@ -154,10 +154,12 @@ publicables.cantidadesPublicables = async () => new Map([[1, { cantidad: 4 }], [
 
   tit('Vincular una publicación con una variante');
   const rechazoDeAntes = rechazarPut; // la prueba del renombre que sigue lo usa
-  const [destroyReal, focReal, marcarReal] = [MercadoLibreLink.destroy, MercadoLibreLink.findOrCreate, ml.marcarParaSync];
+  const [destroyReal, findOneReal, createReal, marcarReal] = [MercadoLibreLink.destroy, MercadoLibreLink.findOne, MercadoLibreLink.create, ml.marcarParaSync];
   const guardados = [];
   MercadoLibreLink.destroy = async () => 0;
-  MercadoLibreLink.findOrCreate = async ({ defaults }) => { guardados.push([defaults.sku, defaults.mlItemId, defaults.mlVariationId]); return [{}, true]; };
+  // guardarVinculo busca el vínculo de la cuenta y, si no está, lo crea.
+  MercadoLibreLink.findOne = async () => null;
+  MercadoLibreLink.create = async (v) => { guardados.push([v.sku, v.mlItemId, v.mlVariationId]); return {}; };
   ml.marcarParaSync = () => {};
   escrituras.length = 0; rechazarPut = () => null;
   chk('una publicación ajena: 403', 403, (await falla(() => a.vincular(1, { itemId: 'MLA999', variantId: 1 }))).status);
@@ -168,7 +170,7 @@ publicables.cantidadesPublicables = async () => new Map([[1, { cantidad: 4 }], [
   chk('modelo viejo sin decir la variación: no', 400, (await falla(() => a.vincular(1, { itemId: 'MLA6', variantId: 1, confirmado: true }))).status);
   await a.vincular(1, { itemId: 'MLA6', mlVariationId: '102', variantId: 2, escribirEnMl: true, confirmado: true });
   chk('al escribir el SKU van TODAS las variaciones (la que falta, ML la borra)', [{ id: 101 }, { id: 102, attributes: [{ id: 'SELLER_SKU', value_name: 'N-M' }] }, { id: 103 }], escrituras[0][1].variations);
-  Object.assign(MercadoLibreLink, { destroy: destroyReal, findOrCreate: focReal }); ml.marcarParaSync = marcarReal;
+  Object.assign(MercadoLibreLink, { destroy: destroyReal, findOne: findOneReal, create: createReal }); ml.marcarParaSync = marcarReal;
   reiniciar(); escrituras.length = 0; rechazarPut = rechazoDeAntes;
 
   tit('Renombrar: se corta en el primer error');

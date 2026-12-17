@@ -72,12 +72,23 @@ const COLUMNAS_ESPERADAS = {
     ultimaSyncEnvios: { type: DataTypes.DATE, allowNull: true },
     // Los parámetros de la publicación en tanda (precio, tienda de las fotos). Ver mercadolibrePublicarService.
     publicarConfig: { type: DataTypes.TEXT, allowNull: true },
+    // Varias cuentas por negocio (ver DISENO-MULTICUENTA-ML). La actual queda como la principal (prioridad 1).
+    tipo:      { type: DataTypes.STRING(12), allowNull: false, defaultValue: 'propia' }, // 'propia' | 'revendedor'
+    etiqueta:  { type: DataTypes.STRING(60), allowNull: true },
+    prioridad: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 1 },
+    clientId:  { type: DataTypes.INTEGER, allowNull: true }, // el cliente mayorista que es el revendedor
+    activa:    { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
   },
   mercadolibre_links: {
+    // De qué cuenta es la publicación. Nulo = la principal del negocio (se rellena al arrancar).
+    mlAccountId: { type: DataTypes.INTEGER, allowNull: true },
     // El descuento propio de la publicación y hasta cuándo está puesto. Ver el modelo.
     descuentoPct: { type: DataTypes.FLOAT, allowNull: true },
     descuentoHasta: { type: DataTypes.DATE, allowNull: true },
   },
+  mercadolibre_guias:    { mlAccountId: { type: DataTypes.INTEGER, allowNull: true } },
+  mercadolibre_mensajes: { mlAccountId: { type: DataTypes.INTEGER, allowNull: true } },
+  mercadolibre_reclamos: { mlAccountId: { type: DataTypes.INTEGER, allowNull: true } },
   plataforma_pedido_items: {
     // El reparto de la reserva entre locales. Ver el modelo: sin esto, un
     // pedido repartido no se podía despachar ni devolver.
@@ -129,6 +140,8 @@ const COLUMNAS_ESPERADAS = {
     esPack: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
   },
   plataforma_pedidos: {
+    // Por qué cuenta de ML entró (nulo: otra plataforma, o la principal de antes de las cuentas múltiples).
+    mlAccountId: { type: DataTypes.INTEGER, allowNull: true },
     /*
      * Los datos del envío, para armar la jornada del depósito. Ver el modelo:
      * se guardan al recibir el pedido y no se le vuelven a preguntar a la
@@ -543,6 +556,42 @@ const INDICES = [
     reemplaza: 'uq_variants_sku',
   },
   /*
+   * Varias cuentas de ML por negocio: el único pasa de `businessId` a `mlUserId`.
+   *
+   * Un mismo vendedor de ML no puede estar en dos negocios: la notificación llega con su user_id y de él
+   * sale el negocio, así que dos filas con el mismo mlUserId mandarían las ventas a uno al azar. Si hoy hay
+   * repetidos no se crea y se avisa: cuál negocio se queda con la cuenta no lo decide un arranque.
+   */
+  {
+    tabla: 'mercadolibre_accounts',
+    nombre: 'uq_ml_accounts_mluser',
+    columnas: ['mlUserId'],
+    unico: true,
+    where: { mlUserId: { [Op.not]: null } },
+    requiere: "SELECT COUNT(*) AS faltan FROM (SELECT 1 AS x FROM mercadolibre_accounts WHERE mlUserId IS NOT NULL GROUP BY mlUserId HAVING COUNT(*) > 1) d",
+    requierePg: 'SELECT COUNT(*) AS faltan FROM (SELECT 1 AS x FROM mercadolibre_accounts WHERE "mlUserId" IS NOT NULL GROUP BY "mlUserId" HAVING COUNT(*) > 1) d',
+    aviso: 'mlUserId repetido(s) entre negocios: resolverlos a mano (dejar cada vendedor en un solo negocio)',
+  },
+  // La misma publicación SKU↔ítem una vez por cuenta (la columna mlAccountId la agrega ensureColumns).
+  {
+    tabla: 'mercadolibre_links',
+    nombre: 'uq_ml_links_cuenta_sku',
+    columnas: ['businessId', 'mlAccountId', 'sku'],
+    unico: true,
+    where: { mlAccountId: { [Op.not]: null } },
+    requiere: 'SELECT COUNT(*) AS faltan FROM (SELECT 1 AS x FROM mercadolibre_links WHERE mlAccountId IS NOT NULL GROUP BY businessId, mlAccountId, sku HAVING COUNT(*) > 1) d',
+    requierePg: 'SELECT COUNT(*) AS faltan FROM (SELECT 1 AS x FROM mercadolibre_links WHERE "mlAccountId" IS NOT NULL GROUP BY "businessId", "mlAccountId", sku HAVING COUNT(*) > 1) d',
+    aviso: 'vínculo(s) repetidos por cuenta y SKU',
+  },
+  // Una guía de talles de ML es del vendedor que la creó: el hash se repite por cuenta.
+  {
+    tabla: 'mercadolibre_guias',
+    nombre: 'uq_ml_guias_cuenta_hash',
+    columnas: ['businessId', 'mlAccountId', 'hash'],
+    unico: true,
+    reemplaza: 'mercadolibre_guias_business_id_hash',
+  },
+  /*
    * Los índices del análisis.
    *
    * Todas las consultas del dashboard filtran por negocio + tipo + estado y
@@ -657,6 +706,26 @@ const CASO_SESIONES = PLANES_CON_TOPE_DE_SESIONES
 const CODIGOS_CON_TOPE = PLANES_CON_TOPE_DE_SESIONES.map((p) => `'${p.codigo}'`).join(', ');
 
 const RELLENOS = [
+  {
+    /*
+     * Cuentas múltiples de ML: lo que ya existe pasa a ser de la cuenta del negocio (hoy hay una sola por
+     * negocio). Reintentable: sólo completa los nulos, y un negocio con dos cuentas (después de abrir esa
+     * puerta) no se toca porque la subconsulta exige que haya exactamente una.
+     */
+    descripcion: 'ML: publicaciones, guías, mensajes, reclamos y pedidos quedan en la cuenta del negocio',
+    cuandoSeAgrega: 'mercadolibre_links.mlAccountId',
+    reintentable: true,
+    sql: `UPDATE mercadolibre_links t SET "mlAccountId" = a.id FROM mercadolibre_accounts a WHERE t."mlAccountId" IS NULL AND a."businessId" = t."businessId" AND (SELECT COUNT(*) FROM mercadolibre_accounts x WHERE x."businessId" = t."businessId") = 1;
+          UPDATE mercadolibre_guias t SET "mlAccountId" = a.id FROM mercadolibre_accounts a WHERE t."mlAccountId" IS NULL AND a."businessId" = t."businessId" AND (SELECT COUNT(*) FROM mercadolibre_accounts x WHERE x."businessId" = t."businessId") = 1;
+          UPDATE mercadolibre_mensajes t SET "mlAccountId" = a.id FROM mercadolibre_accounts a WHERE t."mlAccountId" IS NULL AND a."businessId" = t."businessId" AND (SELECT COUNT(*) FROM mercadolibre_accounts x WHERE x."businessId" = t."businessId") = 1;
+          UPDATE mercadolibre_reclamos t SET "mlAccountId" = a.id FROM mercadolibre_accounts a WHERE t."mlAccountId" IS NULL AND a."businessId" = t."businessId" AND (SELECT COUNT(*) FROM mercadolibre_accounts x WHERE x."businessId" = t."businessId") = 1;
+          UPDATE plataforma_pedidos t SET "mlAccountId" = a.id FROM mercadolibre_accounts a WHERE t.plataforma = 'mercadolibre' AND t."mlAccountId" IS NULL AND a."businessId" = t."businessId" AND (SELECT COUNT(*) FROM mercadolibre_accounts x WHERE x."businessId" = t."businessId") = 1;`,
+    sqlMssql: `UPDATE t SET mlAccountId = a.id FROM mercadolibre_links t JOIN mercadolibre_accounts a ON a.businessId = t.businessId WHERE t.mlAccountId IS NULL AND (SELECT COUNT(*) FROM mercadolibre_accounts x WHERE x.businessId = t.businessId) = 1;
+               UPDATE t SET mlAccountId = a.id FROM mercadolibre_guias t JOIN mercadolibre_accounts a ON a.businessId = t.businessId WHERE t.mlAccountId IS NULL AND (SELECT COUNT(*) FROM mercadolibre_accounts x WHERE x.businessId = t.businessId) = 1;
+               UPDATE t SET mlAccountId = a.id FROM mercadolibre_mensajes t JOIN mercadolibre_accounts a ON a.businessId = t.businessId WHERE t.mlAccountId IS NULL AND (SELECT COUNT(*) FROM mercadolibre_accounts x WHERE x.businessId = t.businessId) = 1;
+               UPDATE t SET mlAccountId = a.id FROM mercadolibre_reclamos t JOIN mercadolibre_accounts a ON a.businessId = t.businessId WHERE t.mlAccountId IS NULL AND (SELECT COUNT(*) FROM mercadolibre_accounts x WHERE x.businessId = t.businessId) = 1;
+               UPDATE t SET mlAccountId = a.id FROM plataforma_pedidos t JOIN mercadolibre_accounts a ON a.businessId = t.businessId WHERE t.plataforma = 'mercadolibre' AND t.mlAccountId IS NULL AND (SELECT COUNT(*) FROM mercadolibre_accounts x WHERE x.businessId = t.businessId) = 1;`,
+  },
   {
     /*
      * Los SKU de lo que ya estaba dado de baja, liberados una vez.
@@ -1017,6 +1086,7 @@ async function ensureColumns(sequelize) {
   // afuera de la foto de depósito, reposición y eventos para siempre.
   await heredarConexionesPropias(sequelize);
   await asegurarIndices(sequelize, esPostgres);
+  await retirarUnicosDeCuentas(sequelize);
 
   return agregadas;
 }
@@ -1274,6 +1344,29 @@ async function retirar(sequelize, qi, tabla, nombre) {
   }
 }
 
+/*
+ * Saca el único que tenía `mercadolibre_accounts.businessId` (una cuenta por negocio).
+ *
+ * El nombre depende de cómo se creó la tabla (constraint `..._businessId_key` en Postgres, índice en otras
+ * bases), así que se busca por columnas en vez de adivinarlo. Idempotente: sin único sobre businessId solo no
+ * hace nada, y no se toca el único de mlUserId (que tiene otra columna).
+ */
+async function retirarUnicosDeCuentas(sequelize) {
+  const qi = sequelize.getQueryInterface();
+  try {
+    const indices = await qi.showIndex('mercadolibre_accounts');
+    for (const i of indices) {
+      const campos = (i.fields || []).map((f) => f.attribute || f.name);
+      if (i.unique && !i.primary && campos.length === 1 && campos[0] === 'businessId') {
+        await retirar(sequelize, qi, 'mercadolibre_accounts', i.name);
+        console.log(`[schema] ${i.name} retirado: ahora un negocio puede tener varias cuentas de Mercado Libre`);
+      }
+    }
+  } catch (err) {
+    console.warn(`[schema] No se pudo retirar el único de businessId en mercadolibre_accounts: ${sinDatos(err.message, 160)}`);
+  }
+}
+
 async function asegurarIndices(sequelize, esPostgres) {
   const qi = sequelize.getQueryInterface();
 
@@ -1287,7 +1380,7 @@ async function asegurarIndices(sequelize, esPostgres) {
           const [filas] = await sequelize.query(esPostgres ? idx.requierePg : idx.requiere);
           const faltan = Number(filas?.[0]?.faltan) || 0;
           if (faltan > 0) {
-            console.warn(`[schema] ${idx.nombre} todavía no: ${faltan} fila(s) sin completar. Se reintenta en el próximo arranque.`);
+            console.warn(`[schema] ${idx.nombre} todavía no: ${faltan} ${idx.aviso || 'fila(s) sin completar'}. Se reintenta en el próximo arranque.`);
             continue;
           }
         }

@@ -29,6 +29,7 @@ const {
   MercadoLibreAccount, MercadoLibreMensaje, MercadoLibreReclamo, PedidoPlataforma,
 } = require('../models');
 const ml = require('./mercadolibreService');
+const { filtroDeCuenta } = require('./mercadolibreCuentasService');
 const { log } = require('../utils/logger');
 
 const ML_API = 'https://api.mercadolibre.com';
@@ -141,6 +142,7 @@ async function traerConversacion(cuenta, packId) {
       defaults: {
         ...m,
         businessId: cuenta.businessId,
+        mlAccountId: cuenta.id,
         pedidoExterno: pedido?.pedidoExterno || String(packId),
         /*
          * Lo que escribió el vendedor nace leído: es de él, no tiene nada que
@@ -249,7 +251,7 @@ async function traerReclamos(cuenta, { limite = 50 } = {}) {
 
     const [fila, creado] = await MercadoLibreReclamo.findOrCreate({
       where: { businessId: cuenta.businessId, reclamoIdMl: r.reclamoIdMl },
-      defaults: { ...r, businessId: cuenta.businessId, ultimaSync: new Date() },
+      defaults: { ...r, businessId: cuenta.businessId, mlAccountId: cuenta.id, ultimaSync: new Date() },
     });
     if (creado) { nuevos += 1; continue; }
 
@@ -335,6 +337,8 @@ async function barrer(cuenta, { diasDeVentas = 7, topeConversaciones = 40 } = {}
     where: {
       businessId: cuenta.businessId,
       plataforma: 'mercadolibre',
+      // Sólo las ventas de ESTA cuenta: con su token, ML no tiene las conversaciones de las de otra.
+      ...await filtroDeCuenta(cuenta),
       recibidoEn: { [Op.gte]: desde },
     },
     attributes: ['pedidoExterno'],

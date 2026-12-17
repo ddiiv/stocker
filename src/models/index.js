@@ -657,6 +657,8 @@ const PedidoPlataforma = db.define('PedidoPlataforma', {
   businessId: { type: DataTypes.INTEGER, allowNull: false },
   // 'mercadolibre' | 'jumpseller' | el que se sume después.
   plataforma: { type: DataTypes.STRING(20), allowNull: false },
+  // Por qué cuenta de ML entró; nulo en las demás plataformas.
+  mlAccountId: { type: DataTypes.INTEGER, allowNull: true },
   /*
    * El id del pedido EN la plataforma.
    *
@@ -888,7 +890,8 @@ PedidoPlataformaItem.belongsTo(PedidoPlataforma, { as: 'pedido', foreignKey: 'pe
 // que persistir el nuevo cada vez).
 const MercadoLibreAccount = db.define('MercadoLibreAccount', {
   id:              { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
-  businessId:      { type: DataTypes.INTEGER, allowNull: false, unique: true },
+  // Varias cuentas por negocio: el único ahora está en `mlUserId` (ver ensureColumns), no acá.
+  businessId:      { type: DataTypes.INTEGER, allowNull: false },
   mlUserId:        { type: DataTypes.STRING(30) },
   nickname:        { type: DataTypes.STRING(120) },
   accessToken:     { type: DataTypes.TEXT },
@@ -924,7 +927,23 @@ const MercadoLibreAccount = db.define('MercadoLibreAccount', {
    * por defecto. Ver mercadolibrePublicarService.
    */
   publicarConfig: { type: DataTypes.TEXT, allowNull: true },
+  // Varias cuentas por negocio: la principal es la de prioridad 1 (la que gana la última unidad). 'revendedor'
+  // = cuenta de un tercero que vende sobre el stock del negocio; `clientId` es el cliente mayorista que es.
+  tipo:            { type: DataTypes.STRING(12), allowNull: false, defaultValue: 'propia' },
+  etiqueta:        { type: DataTypes.STRING(60), allowNull: true },
+  prioridad:       { type: DataTypes.INTEGER, allowNull: false, defaultValue: 1 },
+  clientId:        { type: DataTypes.INTEGER, allowNull: true },
+  activa:          { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
 }, { tableName: 'mercadolibre_accounts' });
+
+// ─── ProductoCuentaMl (en qué cuentas de ML se publica un producto) ─────
+// Sin filas, el producto sólo va a la cuenta principal; con filas, a esas (tope en mercadolibreCuentasService).
+const ProductoCuentaMl = db.define('ProductoCuentaMl', {
+  id:          { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
+  businessId:  { type: DataTypes.INTEGER, allowNull: false },
+  productId:   { type: DataTypes.INTEGER, allowNull: false },
+  mlAccountId: { type: DataTypes.INTEGER, allowNull: false },
+}, { tableName: 'producto_cuentas_ml', indexes: [{ unique: true, fields: ['productId', 'mlAccountId'] }, { fields: ['businessId'] }] });
 
 // ─── MercadoLibreLink (vínculo SKU Stocker ↔ publicación ML) ─────
 const MercadoLibreLink = db.define('MercadoLibreLink', {
@@ -941,6 +960,7 @@ const MercadoLibreLink = db.define('MercadoLibreLink', {
   // en ML, que lo deja durar 14 días: el barrido lo renueva. Ver mercadolibrePublicarService.renovarDescuentos.
   descuentoPct:    { type: DataTypes.FLOAT },
   descuentoHasta:  { type: DataTypes.DATE },
+  mlAccountId:     { type: DataTypes.INTEGER, allowNull: true },
 }, { tableName: 'mercadolibre_links' });
 
 // ─── MercadoLibreGuia (guía de talles de isu ↔ guía nativa creada en ML) ─────
@@ -954,7 +974,9 @@ const MercadoLibreGuia = db.define('MercadoLibreGuia', {
   dominio:    { type: DataTypes.STRING(80), allowNull: false },
   chartId:    { type: DataTypes.STRING(30), allowNull: false },
   nombre:     { type: DataTypes.STRING(80) },
-}, { tableName: 'mercadolibre_guias', indexes: [{ unique: true, fields: ['businessId', 'hash'] }] });
+  mlAccountId: { type: DataTypes.INTEGER, allowNull: true },
+// El único (businessId, mlAccountId, hash) lo crea ensureColumns: sync lo intentaría antes de que exista la columna.
+}, { tableName: 'mercadolibre_guias' });
 
 // ─── MercadoLibreFicha (qué tipo de cosa es un producto para publicarlo en ML, y su ficha) ─────
 // Sin fila el producto es 'ropa' (guía de talles de isu, ficha copiada de la publicación modelo): así
@@ -1047,6 +1069,7 @@ const MercadoLibreMensaje = db.define('MercadoLibreMensaje', {
   enviadoEn:     { type: DataTypes.DATE },
   // Leído EN STOCKER. Es distinto de lo que diga ML: ver el comentario de arriba.
   leidoEn:       { type: DataTypes.DATE, allowNull: true },
+  mlAccountId:   { type: DataTypes.INTEGER, allowNull: true },
 }, {
   tableName: 'mercadolibre_mensajes',
   indexes: [
@@ -1091,6 +1114,7 @@ const MercadoLibreReclamo = db.define('MercadoLibreReclamo', {
   atendidoPorEmployeeId: { type: DataTypes.INTEGER, allowNull: true },
   nota:          { type: DataTypes.TEXT },
   ultimaSync:    { type: DataTypes.DATE },
+  mlAccountId:   { type: DataTypes.INTEGER, allowNull: true },
 }, {
   tableName: 'mercadolibre_reclamos',
   indexes: [
@@ -2723,6 +2747,7 @@ module.exports = {
   Business, BusinessLocation, BusinessCuit, BusinessArcaConfig, ArcaToken, VariantType, Tela, VariantStock,
   ArcaIntento,
   MercadoLibreAccount,
+  ProductoCuentaMl,
   MercadoLibreLink, MercadoLibreGuia, MercadoLibreFicha, MercadoLibreFoto, ProductFoto, FotoArchivo, MercadoLibreMensaje, MercadoLibreReclamo,
   PedidoPlataforma, PedidoPlataformaItem, PlataformaCobro,
   Role, Employee, EmployeeSession, SesionCuenta, PasswordResetCode, AccountChangeCode, Client,
