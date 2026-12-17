@@ -555,6 +555,7 @@ async function delDia(businessId, {
       claveEnvio: p.envioId ? `envio:${p.envioId}` : `pedido:${p.id}`,
       id: p.id,
       plataforma: p.plataforma,
+      mlAccountId: p.mlAccountId ?? null,
       pedidoExterno: p.pedidoExterno,
       /*
        * El pago, como campos propios y NO dentro de `motivo`.
@@ -677,6 +678,7 @@ async function delDia(businessId, {
         envioTipo: p.envioTipo,
         despacharAntesDe: p.despacharAntesDe,
         plataforma: p.plataforma,
+        mlAccountId: p.mlAccountId ?? null,
         estadoEnvio: p.estadoEnvio,
         estadoEnvioMl: p.estadoEnvioMl,
         despachadoEn: p.despachadoEn,

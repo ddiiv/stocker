@@ -19,7 +19,7 @@ const cuentaIdDe = async (req) => (await cuentasMl.cuentaDePedido(req))?.id ?? n
 const claveDe = (tipo, businessId, cuentaId) => `${tipo}:${businessId}:${cuentaId ?? 0}`;
 
 // Lo que se muestra de una cuenta (nunca un token).
-const resumenDeCuenta = (c, principal, vinculos = 0) => ({
+const resumenDeCuenta = (c, principal, vinculos = 0, colchon = null) => ({
   id:          c.id,
   etiqueta:    c.etiqueta || null,
   nombre:      cuentasMl.nombreDe(c),
@@ -36,6 +36,7 @@ const resumenDeCuenta = (c, principal, vinculos = 0) => ({
   ultimaSyncEnvios: c.ultimaSyncEnvios,
   ultimoError: c.ultimoError,
   vinculosManuales: vinculos,
+  colchon,
 });
 
 const listaDeCuentas = async (businessId) => {
@@ -43,7 +44,7 @@ const listaDeCuentas = async (businessId) => {
   const out = [];
   for (const [i, c] of todas.entries()) {
     const vinculos = await MercadoLibreLink.count({ where: { businessId, ...await cuentasMl.filtroDeCuenta(c) } });
-    out.push(resumenDeCuenta(c, i === 0, vinculos));
+    out.push(resumenDeCuenta(c, i === 0, vinculos, await cuentasMl.colchonDe(c)));
   }
   return out;
 };
