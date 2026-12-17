@@ -71,6 +71,7 @@ const ml = require('../src/services/mercadolibreService');
 const pub = require('../src/services/mercadolibrePublicarService');
 const cuentasMl = require('../src/services/mercadolibreCuentasService');
 const { rutaPermitida } = require('../src/config/alcanceRevendedor');
+const { sanitizarPermisos } = require('../src/config/permisos');
 
 let ok = 0, ko = 0;
 const chk = (t, e, o) => {
@@ -100,7 +101,7 @@ function sesion() {
   return llamar;
 }
 
-const U = { A: '992000001', R1: '992000002', R2: '992000003', X: '992000099' };
+const U = { A: '992000001', R1: '992000002', R2: '992000003', Z: '992000004', X: '992000099' };
 const EMAIL_X = 'qa-revendedor-x@stocker.test';
 const CLAVE = 'RevQa2026!!';
 const EMAILS = { e1: 'uno.rv@test.local', e2: 'dos.rv@test.local', e3: 'tres.rv@test.local' };
@@ -437,13 +438,97 @@ const idsDe = (jornada) => (jornada?.paquetes || []).flatMap((p) => p.ventas.map
     await (await Employee.findByPk(a1.json.id)).update({ mlAccountIds: [999999999] });
     chk('una cuenta que ya no existe en la lista: no ve nada (falla cerrado)', [], nombresDe(await emp1('GET', '/api/mercadolibre/cuentas')));
     chk('y tampoco recibe pedidos de otras', [], idsDe((await jornada(emp1)).json));
-    chk('/mercadolibre/stock sin cuentas: 400, no la principal del dueño', 400, (await emp1('GET', '/api/mercadolibre/stock')).status);
+    chk('/mercadolibre/stock sin cuentas: 404, no la principal del dueño', 404, (await emp1('GET', '/api/mercadolibre/stock')).status);
 
     // ── 12 ──────────────────────────────────────────────────────────
     tit('12. LA LISTA BLANCA, CÓMO LA LEE EL CANDADO');
     chk('rutas del revendedor', [true, true, true, true], [rutaPermitida('GET', '/mercadolibre/links'), rutaPermitida('POST', '/mercadolibre/publicar'), rutaPermitida('GET', '/envios/del-dia'), rutaPermitida('GET', '/auth/me')]);
     chk('ventas, productos, despachar y cualquier cosa nueva: cerradas', [false, false, false, false], [rutaPermitida('GET', '/sales'), rutaPermitida('GET', '/products'), rutaPermitida('POST', '/envios/5/despachar'), rutaPermitida('GET', '/lo-que-venga')]);
     chk('la ficha se lee pero no se escribe', [true, false], [rutaPermitida('GET', '/mercadolibre/publicar/ficha/X'), rutaPermitida('PUT', '/mercadolibre/publicar/ficha/X')]);
+    chk('los vínculos se leen y se borran, pero no se crean a mano (POST /links no valida de quién es el ítem)', [true, false, true], [rutaPermitida('GET', '/mercadolibre/links'), rutaPermitida('POST', '/mercadolibre/links'), rutaPermitida('DELETE', '/mercadolibre/links/5')]);
+    chk('un nivel de permiso inventado queda en ninguno (y la herencia sigue andando)', ['ninguno', 'ninguno', 'ver', 'ver'],
+      [sanitizarPermisos({ ventas: 'admin' }).ventas, sanitizarPermisos({ ventas: 'admin' }).clientes, sanitizarPermisos({ stock: 'ver' }).stock, sanitizarPermisos({ stock: 'ver' }).deposito]);
+
+    // ── 13 ──────────────────────────────────────────────────────────
+    tit('13. RONDA DE PRUEBAS: COLCHÓN, PRINCIPAL, ETIQUETAS, MENSAJES, FICHA Y /LINKS');
+    const cuentasDueno = async () => (await dueno('GET', '/api/mercadolibre/cuentas')).json.cuentas;
+    const deLaLista = async (id) => (await cuentasDueno()).find((c) => c.id === id);
+    // colchon = lo que fijó el dueño (null = de fábrica); colchonEfectivo = lo que rige. El formulario edita el primero.
+    chk('de fábrica: sin override, y el efectivo es 0 en la principal y 1 en la del revendedor', [[null, 0], [null, 1]],
+      [[(await deLaLista(A.id)).colchon, (await deLaLista(A.id)).colchonEfectivo], [(await deLaLista(R1.id)).colchon, (await deLaLista(R1.id)).colchonEfectivo]]);
+    await dueno('PATCH', `/api/mercadolibre/cuentas/${R1.id}`, { colchon: 3 });
+    chk('con un colchón fijado: el override y el efectivo coinciden', [3, 3], [(await deLaLista(R1.id)).colchon, (await deLaLista(R1.id)).colchonEfectivo]);
+    await dueno('PATCH', `/api/mercadolibre/cuentas/${R1.id}`, { etiqueta: 'Revendedor uno' });
+    chk('editar otro dato no toca el override', 3, (await deLaLista(R1.id)).colchon);
+    await dueno('PATCH', `/api/mercadolibre/cuentas/${R1.id}`, { colchon: null });
+    chk('colchon null vuelve al de fábrica', [null, 1], [(await deLaLista(R1.id)).colchon, (await deLaLista(R1.id)).colchonEfectivo]);
+    const deEmp2 = (await emp2('GET', '/api/mercadolibre/cuentas')).json.cuentas[0];
+    chk('el revendedor no ve ni el override ni el efectivo', [null, null], [deEmp2.colchon, deEmp2.colchonEfectivo]);
+
+    // Mensajes y reclamos: con ?cuentaId= sólo cuenta esa cuenta (el dueño no tiene alcance que lo limite).
+    chk('marcar leída con la cuenta equivocada no marca nada', [0, null], [(await dueno('POST', `/api/mercadolibre/mensajes/99200902/leido?cuentaId=${R1.id}`)).json?.marcados, (await MercadoLibreMensaje.findOne({ where: { packId: '99200902' } })).leidoEn]);
+    chk('con la cuenta de la conversación sí', 1, (await dueno('POST', `/api/mercadolibre/mensajes/99200902/leido?cuentaId=${R2.id}`)).json?.marcados);
+    chk('seguir un reclamo con la cuenta equivocada: 404; con la suya: 200', [404, 200], [
+      (await dueno('PATCH', `/api/mercadolibre/reclamos/${rc2.id}?cuentaId=${R1.id}`, { nota: 'y' })).status,
+      (await dueno('PATCH', `/api/mercadolibre/reclamos/${rc2.id}?cuentaId=${R2.id}`, { nota: 'y' })).status]);
+
+    // Un id que no es un número es un producto que no existe, no un 500; y la lista de cuentas no admite listas anidadas.
+    chk('productos/abc y productos/0: 404', [404, 404, 404, 404], [
+      (await dueno('GET', '/api/mercadolibre/productos/abc/cuentas')).status, (await dueno('GET', '/api/mercadolibre/productos/0/cuentas')).status,
+      (await dueno('PUT', '/api/mercadolibre/productos/abc/cuentas', { cuentaIds: [A.id] })).status, (await dueno('PUT', '/api/mercadolibre/productos/0/cuentas', { cuentaIds: [A.id] })).status]);
+    chk('cuentaIds con una lista adentro: 400, y no se asignó nada', [400, 0], [
+      (await dueno('PUT', `/api/mercadolibre/productos/${P1.p.id}/cuentas`, { cuentaIds: [[A.id]] })).status, await ProductoCuentaMl.count({ where: { productId: P1.p.id, mlAccountId: A.id } })]);
+
+    // /auth/me y la ficha (S-10): el revendedor 2 sólo tiene asignado QA-RV-1.
+    const yo2 = (await emp2('GET', '/api/auth/me')).json;
+    chk('/auth/me del revendedor: del negocio sólo el nombre (ni CUIT, ni teléfono, ni emisor)', [['id', 'nombreNegocio']], [Object.keys(yo2?.negocio || {}).sort()]);
+    chk('/auth/me del empleado común sigue trayendo el CUIT', true, 'cuit' in ((await emp3('GET', '/api/auth/me')).json?.negocio || {}));
+    chk('la ficha de un producto asignado se lee; la de uno que no es de su cuenta, 409', [200, 409], [
+      (await emp2('GET', '/api/mercadolibre/publicar/ficha/QA-RV-1')).status, (await emp2('GET', '/api/mercadolibre/publicar/ficha/QA-RV-2')).status]);
+
+    // S-02/S-04: el revendedor no crea vínculos con POST /links (su camino validado es /admin/vinculo).
+    await (await Employee.findByPk(a1.json.id)).update({ mlAccountIds: [R1.id] });
+    chk('POST /links del revendedor: 403 y no se creó nada', [403, 0], [
+      (await emp1('POST', '/api/mercadolibre/links', { sku: 'QA-RV-1-V', mlItemId: 'MLA99239' })).status, await MercadoLibreLink.count({ where: { mlItemId: 'MLA99239' } })]);
+    chk('el dueño sí puede', 201, (await dueno('POST', '/api/mercadolibre/links', { sku: 'QA-RV-1-V', mlItemId: 'MLA99239' })).status);
+
+    // A1-02: una cuenta de revendedor con la prioridad más baja no es la principal.
+    await dueno('PATCH', `/api/mercadolibre/cuentas/${A.id}`, { prioridad: 5 });
+    await dueno('PATCH', `/api/mercadolibre/cuentas/${R1.id}`, { prioridad: 1 });
+    const flags = (await cuentasDueno()).filter((c) => [A.id, R1.id].includes(c.id)).map((c) => [c.id, c.principal]).sort((x, y) => x[0] - y[0]);
+    chk('con el revendedor en prioridad 1, la principal sigue siendo la propia', [[A.id, true], [R1.id, false]].sort((x, y) => x[0] - y[0]), flags);
+    chk('y cuentaPrincipal también (las rutas del dueño sin cuentaId operan la suya)', A.id, (await cuentasMl.cuentaPrincipal(negocio.id)).id);
+    chk('/status trae arriba los datos de la principal', A.nickname, (await dueno('GET', '/api/mercadolibre/status')).json?.nickname);
+    await dueno('PATCH', `/api/mercadolibre/cuentas/${A.id}`, { prioridad: 1 });
+    await dueno('PATCH', `/api/mercadolibre/cuentas/${R1.id}`, { prioridad: 3 });
+
+    // A1-04 / A1-05: etiquetas.
+    chk('?cuentaId=abc y ?cuentaId=0 no son "no mandé nada": 404', [404, 404], [
+      (await etq(dueno, [pR1.envioId], '&cuentaId=abc')).status, (await etq(dueno, [pR1.envioId], '&cuentaId=0')).status]);
+    const Z = await mkCuenta(negocio.id, U.Z, { prioridad: 9 });
+    const pZ = await pedido(Z, 'pendiente', null, [[P1.v, 1]]);
+    await cuentasMl.desconectar(negocio.id, Z.id);
+    const eZ = await etq(dueno, [pZ.envioId]);
+    chk('etiquetas de un envío de una cuenta que ya se desconectó: 409, no 500', [409, true], [eZ.status, /ya no está conectada/.test(eZ.json?.message || '')]);
+
+    // S-01: desconectar la cuenta del revendedor sin editar antes al empleado.
+    const A0 = await MercadoLibreAccount.findByPk(A.id);
+    chk('antes de desconectar, el revendedor 1 ve su cuenta', [R1.id], nombresDe(await emp1('GET', '/api/mercadolibre/cuentas')));
+    chk('el dueño desconecta la cuenta del revendedor', 204, (await dueno('DELETE', `/api/mercadolibre/cuentas/${R1.id}`)).status);
+    chk('su alcance queda en [] (nunca null: lo volvería un empleado común), y el del otro revendedor, intacto', ['[]', JSON.stringify([R2.id])], [
+      (await Employee.findByPk(a1.json.id)).getDataValue('mlAccountIds'), (await Employee.findByPk(a2.json.id)).getDataValue('mlAccountIds')]);
+    chk('GET /employees lo dice igual', [[], [R2.id]], [(await dueno('GET', '/api/employees')).json.find((e) => e.id === a1.json.id)?.mlAccountIds, (await dueno('GET', '/api/employees')).json.find((e) => e.id === a2.json.id)?.mlAccountIds]);
+    const tras = {
+      links: (await emp1('GET', '/api/mercadolibre/links')).status,
+      sync: (await emp1('POST', '/api/mercadolibre/sync', {})).status,
+      estado: (await emp1('POST', '/api/mercadolibre/admin/estado', { mlItemIds: ['MLA9921'], estado: 'paused' })).status,
+      publicar: (await emp1('POST', '/api/mercadolibre/publicar', { productos: [{ skuAgrupador: 'QA-RV-1' }] })).status,
+      stock: (await emp1('GET', '/api/mercadolibre/stock')).status,
+    };
+    chk('sin cuenta, /links, /sync, /admin/estado, /publicar y /stock: 404 (no caen en la principal del dueño)', { links: 404, sync: 404, estado: 404, publicar: 404, stock: 404 }, tras);
+    const A1 = await MercadoLibreAccount.findByPk(A.id);
+    chk('la cuenta del dueño ni se enteró (ni sincronizó ni anotó un error: el server no habla con ML en estas pruebas, así que el 404 es lo que prueba que no llegó a la principal)', [A0.ultimaSync?.getTime?.() ?? null, A0.ultimoError], [A1.ultimaSync?.getTime?.() ?? null, A1.ultimoError]);
+    chk('y el otro revendedor sigue viendo la suya', [R2.id], nombresDe(await emp2('GET', '/api/mercadolibre/cuentas')));
   } finally {
     tit('Limpieza');
     await limpiar();

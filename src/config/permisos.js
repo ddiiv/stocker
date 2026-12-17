@@ -93,8 +93,9 @@ function alcanza(permisos, modulo, minimo = 'ver') {
 function sanitizarPermisos(entrada) {
   const salida = {};
   for (const key of CLAVES) {
-    const valor = entrada?.[key];
-    salida[key] = Object.hasOwn(NIVELES, valor) ? valor : nivelDe(entrada, key);
+    // Lo que no es un nivel (ni heredado) queda en 'ninguno': nivelDe devuelve lo crudo y no lo valida.
+    const nivel = nivelDe(entrada, key);
+    salida[key] = Object.hasOwn(NIVELES, nivel) ? nivel : 'ninguno';
   }
   return salida;
 }

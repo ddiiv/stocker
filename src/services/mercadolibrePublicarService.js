@@ -1606,7 +1606,7 @@ module.exports = {
   planDeFotos, aplicarFotos, guiasConPacks, sincronizarFotos, asignarGuiasPublicadas, guiaDeItem,
   // Para la administración de publicaciones (mercadolibreAdminService).
   textoDeError, aplicarColor, claveColor, tiene3Cuotas, precioConDescuento, DESCUENTO_MIN_PCT, TOPE_FAMILY_NAME,
-  TOPE_FOTOS_DEFECTO, ATRIBUTO_DE_ML, cuentaDe,
+  TOPE_FOTOS_DEFECTO, ATRIBUTO_DE_ML, cuentaDe, exigirProductosDeLaCuenta,
   conCache, olvidar: (clave) => cache.delete(clave),
   __limpiarCache: () => cache.clear(),
 };

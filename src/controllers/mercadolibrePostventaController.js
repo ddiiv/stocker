@@ -132,8 +132,8 @@ const marcarLeida = async (req, res, next) => {
           packId: String(req.params.packId),
           deQuien: 'comprador',
           leidoEn: null,
-          // Un revendedor sólo marca lo de sus cuentas.
-          ...filtroDeAlcance(req.auth),
+          // Un revendedor sólo marca lo de sus cuentas; con `?cuentaId=` (validada contra su alcance), sólo lo de esa.
+          ...(req.query.cuentaId ? await filtroDeCuenta(await cuentaDePedido(req)) : filtroDeAlcance(req.auth)),
         },
       },
     );
@@ -218,7 +218,10 @@ const listarReclamos = async (req, res, next) => {
 const seguirReclamo = async (req, res, next) => {
   try {
     const r = await MercadoLibreReclamo.findOne({
-      where: { id: Number(req.params.id), businessId: req.auth.businessId, ...filtroDeAlcance(req.auth) },
+      where: {
+        id: Number(req.params.id), businessId: req.auth.businessId,
+        ...(req.query.cuentaId ? await filtroDeCuenta(await cuentaDePedido(req)) : filtroDeAlcance(req.auth)),
+      },
     });
     if (!r) return res.status(404).json({ message: 'Ese reclamo no existe en este negocio.' });
 

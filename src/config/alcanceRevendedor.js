@@ -34,8 +34,10 @@ const PROHIBIDAS_ML = [
   /^\/mercadolibre\/locales$/,
   /^\/mercadolibre\/importar-pedidos/,
 ];
-// Guardar los parámetros (incluye el colchón: la prioridad es del dueño) y la ficha del producto, que es compartida.
+// Guardar los parámetros (incluye el colchón: la prioridad es del dueño), la ficha del producto (compartida) y vincular a mano.
 const PROHIBIDAS_ML_ESCRITURA = [
+  // POST /links vincula cualquier SKU con cualquier ítem sin mirar de quién es: para vincular tiene /admin/vinculo, que valida.
+  /^\/mercadolibre\/links$/,
   /^\/mercadolibre\/publicar\/parametros$/,
   /^\/mercadolibre\/publicar\/ficha\//,
 ];

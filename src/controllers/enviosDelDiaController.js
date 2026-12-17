@@ -214,18 +214,27 @@ const getEtiquetas = async (req, res, next) => {
      * múltiples) es de la principal. Con `?cuentaId=` sale el de esa cuenta; sin él, si los envíos son de
      * una sola cuenta sale ése y, si son de varias, un 409 con el reparto para pedir uno por cuenta.
      */
+    const principalId = (await cuentasMl.cuentaPrincipal(req.auth.businessId))?.id ?? null;
     const porCuenta = new Map();
+    let huerfanos = 0;
     for (const p of propios) {
       if (!p.envioId) continue;
-      const id = p.mlAccountId || cuentas[0].id;
+      // Sólo cuentas que siguen conectadas: la de un envío viejo puede haberse desconectado (y sin cuenta = la principal).
+      const id = p.mlAccountId || principalId;
+      if (!cuentas.some((c) => c.id === id)) { huerfanos += 1; continue; }
       if (!porCuenta.has(id)) porCuenta.set(id, new Set());
       porCuenta.get(id).add(p.envioId);
     }
-    let elegida = req.query.cuentaId ? Number(req.query.cuentaId) : null;
-    if (elegida && !cuentas.some((c) => c.id === elegida)) {
+    if (!porCuenta.size && huerfanos) {
+      return res.status(409).json({ message: 'Esos envíos son de una cuenta de Mercado Libre que ya no está conectada.' });
+    }
+    // `?cuentaId=abc` o `0` no es "no mandé nada": es una cuenta que no existe.
+    const crudo = req.query.cuentaId;
+    let elegida = crudo === undefined || crudo === '' ? null : Number(crudo);
+    if (elegida !== null && !cuentas.some((c) => c.id === elegida)) {
       return res.status(404).json({ message: 'Esa cuenta de Mercado Libre no existe en tu negocio.' });
     }
-    if (!elegida) {
+    if (elegida === null) {
       if (porCuenta.size > 1) {
         return res.status(409).json({
           message: 'Esos envíos son de varias cuentas de Mercado Libre: pedí las etiquetas de a una cuenta.',

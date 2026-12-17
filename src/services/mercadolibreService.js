@@ -267,6 +267,13 @@ async function conectarConCodigo({ businessId, code, verifier = null, intencion 
     if (previa.businessId !== businessId) {
       throw Object.assign(new Error('Esa cuenta de Mercado Libre ya está conectada a otro negocio de Stocker.'), { status: 409 });
     }
+    // Reconectar A autorizando al vendedor de B no es reconectar A (y devolvería B como si lo fuera).
+    if (intencion !== 'nueva' && previa.id !== Number(intencion)) {
+      throw Object.assign(new Error(
+        `Autorizaste otra cuenta de Mercado Libre (${valores.nickname || valores.mlUserId}) y no la que querías reconectar. `
+        + 'Para sumar una cuenta distinta, usá "Agregar cuenta".',
+      ), { status: 409 });
+    }
     await previa.update(valores);
     return previa;
   }
@@ -289,9 +296,17 @@ async function conectarConCodigo({ businessId, code, verifier = null, intencion 
     throw Object.assign(new Error(`Un negocio puede conectar hasta ${cuentas.MAX_CUENTAS_NEGOCIO} cuentas de Mercado Libre.`), { status: 409 });
   }
   try {
-    return await MercadoLibreAccount.create({
+    const nueva = await MercadoLibreAccount.create({
       ...valores, tipo: 'propia', prioridad: existentes.length ? Math.max(...existentes.map((c) => c.prioridad || 1)) + 1 : 1,
     });
+    // Contar y crear no es atómico: dos autorizaciones a la vez pueden pasar el tope. Sobrevive la de id más bajo y
+    // las que quedan después de la quinta se deshacen (nunca se borran las dos).
+    const ids = (await MercadoLibreAccount.findAll({ where: { businessId }, attributes: ['id'], order: [['id', 'ASC']] })).map((c) => c.id);
+    if (ids.indexOf(nueva.id) >= cuentas.MAX_CUENTAS_NEGOCIO) {
+      await nueva.destroy();
+      throw Object.assign(new Error(`Un negocio puede conectar hasta ${cuentas.MAX_CUENTAS_NEGOCIO} cuentas de Mercado Libre.`), { status: 409 });
+    }
+    return nueva;
   } catch (e) {
     if (e.name === 'SequelizeUniqueConstraintError') {
       throw Object.assign(new Error('Esa cuenta de Mercado Libre ya está conectada.'), { status: 409 });

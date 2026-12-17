@@ -20,7 +20,7 @@ const cuentaIdDe = async (req) => (await cuentasMl.cuentaDePedido(req))?.id ?? n
 const claveDe = (tipo, businessId, cuentaId) => `${tipo}:${businessId}:${cuentaId ?? 0}`;
 
 // Lo que se muestra de una cuenta (nunca un token).
-const resumenDeCuenta = (c, principal, vinculos = 0, colchon = null) => ({
+const resumenDeCuenta = (c, principal, vinculos = 0, colchonEfectivo = null) => ({
   id:          c.id,
   etiqueta:    c.etiqueta || null,
   nombre:      cuentasMl.nombreDe(c),
@@ -37,7 +37,10 @@ const resumenDeCuenta = (c, principal, vinculos = 0, colchon = null) => ({
   ultimaSyncEnvios: c.ultimaSyncEnvios,
   ultimoError: c.ultimoError,
   vinculosManuales: vinculos,
-  colchon,
+  // `colchon` es lo que el dueño fijó (null = de fábrica); `colchonEfectivo`, lo que rige. El formulario edita el primero:
+  // si se precargara el efectivo, cualquier guardado lo fijaría como override y no se podría volver al de fábrica.
+  colchon: cuentasMl.configDe(c).colchon ?? null,
+  colchonEfectivo,
   // La regla de precio de la cuenta de un revendedor (mayorista + min(pct % del mayorista, tope)); nulos en las propias.
   gananciaPct:   c.tipo === 'revendedor' ? mlPublicar.parametrosDe(c).gananciaPct : null,
   gananciaTope:  c.tipo === 'revendedor' ? mlPublicar.parametrosDe(c).gananciaTope : null,
@@ -45,16 +48,17 @@ const resumenDeCuenta = (c, principal, vinculos = 0, colchon = null) => ({
 
 /*
  * Con `alcance` (un revendedor) sólo salen sus cuentas, y sin el cliente ni el colchón: son del dueño. El
- * "principal" se decide sobre todas las del negocio, no sobre las suyas.
+ * "principal" se decide sobre todas las del negocio, no sobre las suyas (y nunca es una de revendedor).
  */
 const listaDeCuentas = async (businessId, alcance = null) => {
   const todas = await cuentasMl.cuentasDelNegocio(businessId);
+  const principal = await cuentasMl.cuentaPrincipal(businessId);
   const out = [];
-  for (const [i, c] of todas.entries()) {
+  for (const c of todas) {
     if (alcance && !alcance.includes(c.id)) continue;
     const vinculos = await MercadoLibreLink.count({ where: { businessId, ...await cuentasMl.filtroDeCuenta(c) } });
-    const resumen = resumenDeCuenta(c, i === 0, vinculos, await cuentasMl.colchonDe(c));
-    out.push(alcance ? { ...resumen, clientId: null, colchon: null } : resumen);
+    const resumen = resumenDeCuenta(c, c.id === principal?.id, vinculos, await cuentasMl.colchonDe(c));
+    out.push(alcance ? { ...resumen, clientId: null, colchon: null, colchonEfectivo: null } : resumen);
   }
   return out;
 };
@@ -74,7 +78,8 @@ const status = async (req, res, next) => {
     }
     const cuentas = await listaDeCuentas(req.auth.businessId, cuentasMl.alcanceDe(req.auth));
     if (!cuentas.length) return res.json({ configurado: true, conectado: false, cuentas: [], maximo: cuentasMl.MAX_CUENTAS_NEGOCIO });
-    const [p] = cuentas;
+    // Los campos de arriba son los de la principal; sin ninguna propia (o para un revendedor) la primera de la lista.
+    const p = cuentas.find((c) => c.principal) || cuentas[0];
     res.json({
       configurado: true,
       conectado: p.conectado,
@@ -176,14 +181,18 @@ const actualizarCuenta = async (req, res, next) => {
  */
 const productoCuentas = async (req, res, next) => {
   try {
-    res.json(await cuentasMl.cuentasDelProducto(req.auth.businessId, Number(req.params.id)));
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(404).json({ message: 'Producto no encontrado.' });
+    res.json(await cuentasMl.cuentasDelProducto(req.auth.businessId, id));
   } catch (e) { next(e); }
 };
 
 const guardarProductoCuentas = async (req, res, next) => {
   try {
     const { businessId } = req.auth;
-    const r = await cuentasMl.asignarCuentas(Number(req.params.id), req.body?.cuentaIds, { businessId });
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(404).json({ message: 'Producto no encontrado.' });
+    const r = await cuentasMl.asignarCuentas(id, req.body?.cuentaIds, { businessId });
     res.json({ ...r, ...await cuentasMl.cuentasDelProducto(businessId, r.productId) });
   } catch (e) { next(e); }
 };
@@ -251,9 +260,12 @@ const callback = async (req, res, next) => {
 const disconnect = async (req, res, next) => {
   try {
     const { businessId } = req.auth;
-    const id = req.params.id ?? req.query.cuentaId ?? null;
-    if (id === null && (await cuentasMl.cuentasDelNegocio(businessId)).length > 1) {
-      return res.status(400).json({ message: 'Elegí qué cuenta de Mercado Libre desconectar.' });
+    let id = req.params.id ?? req.query.cuentaId ?? null;
+    if (id === null) {
+      const todas = await cuentasMl.cuentasDelNegocio(businessId);
+      if (todas.length > 1) return res.status(400).json({ message: 'Elegí qué cuenta de Mercado Libre desconectar.' });
+      // La única, aunque sea de un revendedor (que no es "la principal").
+      id = todas[0]?.id ?? null;
     }
     await cuentasMl.desconectar(businessId, id);
     res.status(204).send();
@@ -416,7 +428,11 @@ const publicarCategoria = async (req, res, next) => {
   try { res.json(await mlFicha.categoriaDe(req.auth.businessId, req.params.categoriaId, { cuentaId: await cuentaIdDe(req) })); } catch (e) { next(e); }
 };
 const publicarFicha = async (req, res, next) => {
-  try { res.json(await mlFicha.obtenerFicha(req.auth.businessId, req.params.skuAgrupador)); } catch (e) { next(e); }
+  try {
+    // La ficha es compartida: un revendedor sólo lee la de los productos asignados a su cuenta.
+    if (cuentasMl.alcanceDe(req.auth)) await mlPublicar.exigirProductosDeLaCuenta(await cuentasMl.cuentaDePedido(req), [req.params.skuAgrupador]);
+    res.json(await mlFicha.obtenerFicha(req.auth.businessId, req.params.skuAgrupador));
+  } catch (e) { next(e); }
 };
 const publicarGuardarFicha = async (req, res, next) => {
   try { res.json(await mlFicha.guardarFicha(req.auth.businessId, req.params.skuAgrupador, req.body || {}, { cuentaId: await cuentaIdDe(req) })); } catch (e) { next(e); }

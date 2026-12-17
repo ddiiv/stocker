@@ -11,7 +11,7 @@
 
 const { Op, TableHints } = require('sequelize');
 const {
-  db, MercadoLibreAccount, MercadoLibreLink, MercadoLibreGuia, MercadoLibreMensaje, MercadoLibreReclamo,
+  db, Employee, MercadoLibreAccount, MercadoLibreLink, MercadoLibreGuia, MercadoLibreMensaje, MercadoLibreReclamo,
   PedidoPlataforma, ProductoCuentaMl, Product, ProductVariant,
 } = require('../models');
 const { log } = require('../utils/logger');
@@ -49,9 +49,13 @@ function cuentasDelNegocio(businessId, { soloActivas = false, alcance = null } =
 /** Las cuentas que puede ver quien hace el pedido. */
 const cuentasDelAlcance = (req) => cuentasDelNegocio(req.auth.businessId, { alcance: alcanceDe(req.auth) });
 
-/** La principal: prioridad 1 (la más baja) y, a igual prioridad, la más vieja. Null si no hay ninguna. */
+/*
+ * La principal: la propia de prioridad más baja y, a igual prioridad, la más vieja. Una cuenta de revendedor nunca
+ * lo es (la prioridad es del dueño): si no, un revendedor con prioridad 1 dejaba sin sincronizar lo que no está
+ * asignado a nadie. Null si no hay ninguna cuenta propia.
+ */
 function cuentaPrincipal(businessId) {
-  return MercadoLibreAccount.findOne({ where: { businessId }, order: ORDEN });
+  return MercadoLibreAccount.findOne({ where: { businessId, tipo: { [Op.ne]: 'revendedor' } }, order: ORDEN });
 }
 
 /*
@@ -63,8 +67,12 @@ function cuentaPrincipal(businessId) {
  */
 async function cuentaDe(businessId, cuentaId = null, { alcance = null } = {}) {
   if (cuentaId === null || cuentaId === undefined || cuentaId === '') {
-    // Un revendedor sin pedir ninguna recibe la primera de SUS cuentas, nunca la principal del dueño.
-    return alcance ? (await cuentasDelNegocio(businessId, { alcance }))[0] ?? null : cuentaPrincipal(businessId);
+    if (!alcance) return cuentaPrincipal(businessId);
+    // Un revendedor sin pedir ninguna recibe la primera de SUS cuentas. Si ninguna existe más (la desconectaron) es un
+    // 404, nunca null: null haría que quien llama use la principal del dueño con su token.
+    const propia = (await cuentasDelNegocio(businessId, { alcance }))[0];
+    if (!propia) throw error(404, 'Esa cuenta de Mercado Libre no existe en tu negocio.');
+    return propia;
   }
   const id = Number(cuentaId);
   // Fuera del alcance es igual que no existir: el revendedor no se entera de qué otras cuentas hay.
@@ -146,14 +154,15 @@ async function cuentasDelProducto(businessId, productId) {
   const filas = await ProductoCuentaMl.findAll({ where: { businessId, productId }, attributes: ['mlAccountId'] });
   const cuentas = await cuentasDelNegocio(businessId);
   const asignadas = filas.map((f) => f.mlAccountId);
-  const efectivas = asignadas.length ? asignadas : cuentas.slice(0, 1).map((c) => c.id);
+  const principal = await cuentaPrincipal(businessId);
+  const efectivas = asignadas.length ? asignadas : (principal ? [principal.id] : []);
   return {
     productId: producto.id,
     asignadas,
     efectivas,
     porDefecto: !asignadas.length,
     maximo: MAX_CUENTAS_PRODUCTO,
-    cuentas: cuentas.map((c) => ({ id: c.id, nombre: nombreDe(c), tipo: c.tipo, principal: c.id === cuentas[0].id })),
+    cuentas: cuentas.map((c) => ({ id: c.id, nombre: nombreDe(c), tipo: c.tipo, principal: c.id === principal?.id })),
   };
 }
 
@@ -171,7 +180,8 @@ const conBloqueo = (t) => (db.getDialect() === 'mssql' ? { tableHint: TableHints
  */
 async function asignarCuentas(productId, ids, { businessId = null } = {}) {
   if (!Array.isArray(ids)) throw error(400, 'Mandá la lista de cuentas.');
-  const pedidas = [...new Set(ids.map(Number))];
+  // Sólo números o textos: Number([1]) daría 1 y dejaría pasar {cuentaIds: [[1]]}.
+  const pedidas = [...new Set(ids.map((x) => (typeof x === 'number' || typeof x === 'string' ? Number(x) : NaN)))];
   if (pedidas.some((n) => !Number.isInteger(n) || n <= 0)) throw error(400, 'Hay un id de cuenta que no es válido.');
   if (pedidas.length > MAX_CUENTAS_PRODUCTO) {
     throw error(409, `Un producto se publica en hasta ${MAX_CUENTAS_PRODUCTO} cuentas de Mercado Libre: elegiste ${pedidas.length}.`);
@@ -241,11 +251,23 @@ async function desconectar(businessId, cuentaId) {
   const cuenta = await cuentaDe(businessId, cuentaId);
   if (!cuenta) return { desconectadas: 0 };
   const quedan = (await cuentasDelNegocio(businessId)).filter((c) => c.id !== cuenta.id).length;
+  // Con filas NULL (de antes de las cuentas múltiples), la principal que se va se lleva también las suyas: si no,
+  // la que pase a ser principal heredaría vínculos y guías de otro vendedor.
+  const deEsta = await filtroDeCuenta(cuenta);
   await db.transaction(async (transaction) => {
     await ProductoCuentaMl.destroy({ where: { businessId, mlAccountId: cuenta.id }, transaction });
+    /*
+     * La cuenta no puede quedar en el alcance de ningún revendedor: con la lista colgada, las rutas sin `cuentaId`
+     * caían en la principal del dueño. Se deja [] y nunca null: null lo volvería un empleado común con todo lo que
+     * su cargo permite; con [] sigue bloqueado.
+     */
+    const revendedores = await Employee.findAll({ where: { businessId, mlAccountIds: { [Op.ne]: null } }, transaction });
+    for (const e of revendedores) {
+      if (e.mlAccountIds.includes(cuenta.id)) await e.update({ mlAccountIds: e.mlAccountIds.filter((x) => x !== cuenta.id) }, { transaction });
+    }
     if (quedan) {
-      await MercadoLibreLink.destroy({ where: { businessId, mlAccountId: cuenta.id }, transaction });
-      await MercadoLibreGuia.destroy({ where: { businessId, mlAccountId: cuenta.id }, transaction });
+      await MercadoLibreLink.destroy({ where: { businessId, ...deEsta }, transaction });
+      await MercadoLibreGuia.destroy({ where: { businessId, ...deEsta }, transaction });
     } else {
       for (const Modelo of CON_CUENTA) {
         await Modelo.update({ mlAccountId: null }, { where: { businessId, mlAccountId: cuenta.id }, transaction });
@@ -259,6 +281,6 @@ async function desconectar(businessId, cuentaId) {
 module.exports = {
   MAX_CUENTAS_NEGOCIO, MAX_CUENTAS_PRODUCTO,
   alcanceDe, filtroDeAlcance, cuentasDelAlcance,
-  cuentasDelNegocio, cuentaPrincipal, cuentaDe, cuentaDePedido, esPrincipal, filtroDeCuenta, nombreDe, colchonDe,
+  cuentasDelNegocio, cuentaPrincipal, cuentaDe, cuentaDePedido, esPrincipal, filtroDeCuenta, nombreDe, configDe, colchonDe,
   productosDeLaCuenta, cuentasEfectivas, cuentasDelProducto, asignarCuentas, desconectar,
 };

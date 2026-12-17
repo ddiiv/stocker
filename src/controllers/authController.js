@@ -352,7 +352,10 @@ const me = async (req, res, next) => {
     res.json({
       type: 'employee',
       data: sanitizeEmployee(e),
-      negocio: negocio ? { ...negocio.toJSON(), emisor: emisor?.toJSON() || null } : null,
+      // Un revendedor (con alcance de cuentas de ML) sólo necesita el nombre: el CUIT, el teléfono y el emisor son del dueño.
+      negocio: !negocio ? null
+        : req.auth.mlAccountIds ? { id: negocio.id, nombreNegocio: negocio.nombreNegocio }
+          : { ...negocio.toJSON(), emisor: emisor?.toJSON() || null },
       sesion,
     });
   } catch (error) { next(error); }
