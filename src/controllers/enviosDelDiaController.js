@@ -96,9 +96,11 @@ const postDespachar = async (req, res, next) => {
       pedidoId: Number(req.params.id),
       businessId: req.auth.businessId,
       employeeId: req.auth.employeeId || null,
+      completar: true,
     });
     res.json({
       ok: true,
+      ajustes: r.ajustes || [],
       repetido: r.repetido,
       unidades: r.movidas,
       ventas: r.ventas,
@@ -158,6 +160,11 @@ const postDespacharVarios = async (req, res, next) => {
     if (salieron) partes.push(`${salieron} paquete(s) despachado(s), ${r.unidades} unidad(es)`);
     if (repetidos) partes.push(`${repetidos} ya estaba(n) despachado(s)`);
     if (r.fallaron.length) partes.push(`${r.fallaron.length} no se pudo(ieron)`);
+    if (r.ajustes.length) {
+      partes.push(`Se corrigió el stock de ${r.ajustes.length} línea(s): `
+        + r.ajustes.map((a) => `${a.sku}${a.variante ? ` (${a.variante})` : ''} en ${a.local || 'el local'}: `
+          + `había ${a.habia}, pedían ${a.pide}`).join('; '));
+    }
 
     return res.json({
       ok: r.fallaron.length === 0,

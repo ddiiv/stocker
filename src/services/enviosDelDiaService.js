@@ -31,7 +31,7 @@
 const { Op } = require('sequelize');
 const db = require('../config/database');
 const {
-  PedidoPlataforma, PedidoPlataformaItem, ProductVariant, Product, BusinessLocation, Employee,
+  PedidoPlataforma, PedidoPlataformaItem, ProductVariant, Product, BusinessLocation, Employee, VariantStock,
 } = require('../models');
 const stockService = require('./stockService');
 const packService = require('./packService');
@@ -942,12 +942,14 @@ async function despacharVarios({ pedidoIds, businessId, employeeId = null }) {
 
   const despachados = [];
   const fallaron = [];
+  const ajustes = [];
   let unidades = 0;
 
   for (const pedidoId of ids) {
     try {
-      const r = await despachar({ pedidoId, businessId, employeeId });
+      const r = await despachar({ pedidoId, businessId, employeeId, completar: true });
       unidades += r.movidas || 0;
+      ajustes.push(...(r.ajustes || []).map((a) => ({ ...a, pedido: r.pedido?.pedidoExterno })));
       despachados.push({
         pedidoId,
         repetido: Boolean(r.repetido),
@@ -959,10 +961,73 @@ async function despacharVarios({ pedidoIds, businessId, employeeId = null }) {
     }
   }
 
-  return { despachados, fallaron, unidades };
+  return { despachados, fallaron, unidades, ajustes };
 }
 
-async function despachar({ pedidoId, businessId, employeeId = null }) {
+/**
+ * Deja stock y reserva suficientes para despachar las líneas del paquete.
+ *
+ * Por cada variante y local suma lo que se pide, y da de alta lo que falta de
+ * stock (ingreso con motivo) y de reserva. Después el consumo normal las baja.
+ * La cantidad sale de las líneas del pedido y de la fila trabajada, nunca del
+ * navegador.
+ *
+ * @returns {Promise<Array<{sku, variante, local, pide, habia, reservado, altaStock, altaReserva}>>}
+ */
+async function completarFaltantes({ items, paquetesQueSonPack, pedido, businessId, employeeId, t }) {
+  const grupos = new Map();
+  for (const i of items) {
+    if (!i.productVariantId || paquetesQueSonPack.has(i.productVariantId)) continue;
+    for (const p of partesDeItem(i)) {
+      const clave = `${i.productVariantId}|${p.locationId}`;
+      const g = grupos.get(clave) || { variantId: i.productVariantId, locationId: p.locationId, sku: i.sku, n: 0 };
+      g.n += p.unidades;
+      grupos.set(clave, g);
+    }
+  }
+
+  const ajustes = [];
+  for (const g of grupos.values()) {
+    const fila = await VariantStock.findOne({
+      where: { productVariantId: g.variantId, locationId: g.locationId },
+      transaction: t, lock: t.LOCK.UPDATE,
+    });
+    const stock = Number(fila?.stock) || 0;
+    const reservado = Number(fila?.reservado) || 0;
+    const altaStock = Math.max(0, g.n - stock);
+    const altaReserva = Math.max(0, g.n - reservado);
+    if (!altaStock && !altaReserva) continue;
+
+    if (altaStock) {
+      await stockService.moverLote({
+        businessId, locationId: g.locationId, tipo: 'ingreso', employeeId, transaction: t,
+        lineas: [{
+          variantId: g.variantId,
+          delta: altaStock,
+          motivo: `Alta confirmada al despachar ${pedido.plataforma} ${pedido.pedidoExterno}: `
+            + `había ${stock} y se despacharon ${g.n}`,
+        }],
+      });
+    }
+    if (altaReserva && !await stockService.reservar(g.variantId, g.locationId, businessId, altaReserva, t)) {
+      throw error(`No se pudo apartar ${g.sku} para despacharlo.`, 409, { codigo: 'RESERVA_PERDIDA', sku: g.sku });
+    }
+
+    const [v, local] = await Promise.all([
+      ProductVariant.findByPk(g.variantId, { attributes: ['sku', 'variante1Valor', 'variante2Valor'], transaction: t }),
+      BusinessLocation.findByPk(g.locationId, { attributes: ['nombre'], transaction: t }),
+    ]);
+    ajustes.push({
+      sku: g.sku,
+      variante: [v?.variante1Valor, v?.variante2Valor].filter(Boolean).join(' · ') || null,
+      local: local?.nombre || null,
+      pide: g.n, habia: stock, reservado, altaStock, altaReserva,
+    });
+  }
+  return ajustes;
+}
+
+async function despachar({ pedidoId, businessId, employeeId = null, completar = false }) {
   const t = await db.transaction();
   try {
     const pedido = await PedidoPlataforma.findOne({
@@ -1072,6 +1137,17 @@ async function despachar({ pedidoId, businessId, employeeId = null }) {
       }
     }
 
+    /*
+     * Despachar es la palabra de quien ya miró el estante: si el sistema cree
+     * que falta algo, el sistema está mal. Se da de alta la diferencia (con el
+     * motivo en el libro) y se aparta, para que el egreso de abajo deje todo en
+     * cero. Los packs no entran: sus prendas se cuentan aparte y siguen fallando.
+     */
+    // Sólo si una persona tocó el botón: el despacho automático de ML sigue frenando ante un faltante.
+    const ajustes = completar
+      ? await completarFaltantes({ items, paquetesQueSonPack, pedido, businessId, employeeId, t })
+      : [];
+
     let movidas = 0;
     for (const i of items) {
       // Las líneas sin variante nunca apartaron nada, y acabamos de comprobar
@@ -1162,7 +1238,7 @@ async function despachar({ pedidoId, businessId, employeeId = null }) {
       pedido: pedido.id, plataforma: pedido.plataforma,
       ventas: aDespachar.length, unidades: movidas,
     });
-    return { pedido, repetido: false, movidas, ventas: aDespachar.length };
+    return { pedido, repetido: false, movidas, ventas: aDespachar.length, ajustes };
   } catch (e) {
     await t.rollback().catch(() => {});
     throw e;
