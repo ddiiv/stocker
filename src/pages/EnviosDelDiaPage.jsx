@@ -666,13 +666,14 @@ export default function EnviosDelDiaPage() {
           return p && !salieron.has(p.id);
         }),
       ));
+      await cargar();
+      // Después de cargar: `cargar` limpia el error y se llevaba el motivo.
       if (r.fallaron.length) {
         setError(analizarError(
           { response: { data: { message: r.fallaron.map((f) => f.motivo).join(" · ") } } },
           "Algunos paquetes no se pudieron despachar.",
         ));
       }
-      await cargar();
     } catch (e) {
       setError(analizarError(e, "No se pudo despachar la tanda."));
     } finally {
