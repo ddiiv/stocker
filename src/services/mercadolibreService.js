@@ -57,8 +57,9 @@ export async function getMlCuentas() {
  * La URL para autorizar en ML. Con `cuentaId` reconecta esa cuenta; sin él SUMA
  * una (409 si el negocio ya está en el tope).
  */
-export async function getMlAuthUrl(cuentaId) {
-  const { data } = await base.get("/mercadolibre/auth-url", { params: cuentaId ? { cuentaId } : undefined });
+export async function getMlAuthUrl(cuentaId, mover) {
+  // `mover` (mlUserId) es el segundo viaje de "pasar la cuenta a este negocio": el back lo firma en el state.
+  const { data } = await base.get("/mercadolibre/auth-url", { params: cuentaId ? { cuentaId } : (mover ? { mover } : undefined) });
   return data.url;
 }
 

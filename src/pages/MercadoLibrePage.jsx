@@ -101,6 +101,26 @@ export default function MercadoLibrePage() {
       setError(`MercadoLibre rechazó la conexión: ${params.get("ml_error")}`);
       params.delete("ml_error"); setParams(params, { replace: true });
     }
+    // La cuenta que se quiso conectar ya está en otro negocio: si el titular acepta, se vuelve a autorizar con
+    // `mover` y el back la pasa. No se guarda nada del primer intento (el code ya se usó).
+    const mover = params.get("ml_mover");
+    if (mover) {
+      const nick = params.get("nick") || "esa cuenta";
+      const pista = params.get("pista") || "otro negocio";
+      ["ml_mover", "nick", "pista"].forEach((k) => params.delete(k));
+      setParams(params, { replace: true });
+      if (confirm(
+        `La cuenta de Mercado Libre "${nick}" está conectada a otro negocio de Stocker («${pista}»).\n\n` +
+        "Si la pasás a este negocio, aquel deja de sincronizarla: allá se borran los vínculos, las guías de talles y " +
+        "las asignaciones de productos de esa cuenta (sus ventas viejas quedan donde están). " +
+        "Mercado Libre te va a pedir autorizar otra vez.\n\n¿Pasarla a este negocio?"
+      )) {
+        getMlAuthUrl(null, mover).then((u) => { window.location.href = u; })
+          .catch((e) => setError(e.response?.data?.message || "No se pudo iniciar la conexión"));
+      } else {
+        setError(`No se conectó "${nick}": sigue en el otro negocio («${pista}»). Desconectala desde allá o volvé a intentar y aceptá el pase.`);
+      }
+    }
   }, []);
 
   async function conectar() {
