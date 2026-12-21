@@ -11,7 +11,8 @@
  *   · Un producto va a hasta 3 cuentas, aun con dos pedidos que lo asignan a la vez; sin asignación va sólo a
  *     la principal; al sacarlo de una cuenta, esa publicación queda en 0.
  *   · Una cuenta de revendedor sólo toca lo vinculado a mano: lo detectado por SKU, nunca.
- *   · OAuth: suma cuentas (tope de 5), reconecta la misma, y rechaza a un vendedor de otro negocio.
+ *   · OAuth: suma cuentas (tope de 5), reconecta la misma, y a un vendedor de otro negocio lo rechaza con
+ *     ML_EN_OTRO_NEGOCIO hasta que el usuario acepta pasarlo (`mover` firmado en el state); si ese negocio ya no existe, pasa sola.
  *   · Un negocio no ve ni toca las cuentas de otro; el relleno del arranque completa lo anterior.
  *
  * ML se simula (axios por Module._load): dos vendedores con su propio catálogo, y cada escritura queda anotada
@@ -78,7 +79,7 @@ Module._load = function (pedido) {
 const { Op } = require('sequelize');
 const {
   Business, BusinessLocation, Product, ProductVariant, VariantStock, StockMovement,
-  MercadoLibreAccount, MercadoLibreLink, MercadoLibreGuia, PedidoPlataforma, PedidoPlataformaItem, ProductoCuentaMl,
+  Employee, MercadoLibreAccount, MercadoLibreLink, MercadoLibreGuia, PedidoPlataforma, PedidoPlataformaItem, ProductoCuentaMl,
 } = require('../src/models');
 const db = require('../src/config/database');
 const stock = require('../src/services/stockService');
@@ -96,8 +97,10 @@ const chk = (t, e, o) => {
 const tit = (t) => console.log(`\n\x1b[1m${t}\x1b[0m`);
 const falla = async (fn) => { try { await fn(); return null; } catch (e) { return e; } };
 
-const U = { A: '991000001', B: '991000002', C: '991000003', D: '991000004', E: '991000005', F: '991000006', G: '991000007', X: '991000099' };
+const U = { A: '991000001', B: '991000002', C: '991000003', D: '991000004', E: '991000005', F: '991000006', G: '991000007', H: '991000008', X: '991000099' };
 const EMAIL_X = 'qa-multicuenta-x@stocker.test';
+const EMAIL_Y = 'qa-multicuenta-y@stocker.test';
+const EMAIL_REV = 'qa-multicuenta-rev@stocker.test';
 const pub = (id, sku, cant = 0) => ({ id, title: `Pub ${id}`, seller_custom_field: sku, available_quantity: cant, status: 'active', variations: [], attributes: [] });
 const escritasPor = (token) => ESCRITURAS.filter((e) => e.token === `TOKEN-${token}`);
 const cantidadEn = (token, item) => escritasPor(token).filter((e) => e.item === item).map((e) => e.cuerpo.available_quantity);
@@ -112,9 +115,11 @@ const cantidadEn = (token, item) => escritasPor(token).filter((e) => e.item === 
 
   const limpiar = async () => {
     const ajeno = await Business.findOne({ where: { email: EMAIL_X } });
+    const destino = await Business.findOne({ where: { email: EMAIL_Y } });
+    await Employee.destroy({ where: { email: EMAIL_REV } });
     const ids = [negocio.id, ajeno?.id].filter(Boolean);
-    const cuentas = await MercadoLibreAccount.findAll({ where: { [Op.or]: [{ mlUserId: Object.values(U) }, { businessId: ajeno?.id || 0 }] } });
-    const pedidos = await PedidoPlataforma.findAll({ where: { [Op.or]: [{ pedidoExterno: { [Op.like]: '9910%' } }, { businessId: ajeno?.id || 0 }] } });
+    const cuentas = await MercadoLibreAccount.findAll({ where: { [Op.or]: [{ mlUserId: Object.values(U) }, { businessId: ajeno?.id || 0 }, { businessId: destino?.id || 0 }] } });
+    const pedidos = await PedidoPlataforma.findAll({ where: { [Op.or]: [{ pedidoExterno: { [Op.like]: '9910%' } }, { businessId: ajeno?.id || 0 }, { businessId: destino?.id || 0 }] } });
     await PedidoPlataformaItem.destroy({ where: { pedidoId: pedidos.map((p) => p.id) } });
     await PedidoPlataforma.destroy({ where: { id: pedidos.map((p) => p.id) } });
     await MercadoLibreLink.destroy({ where: { businessId: ids, sku: { [Op.like]: 'QA-MC-%' } } });
@@ -128,6 +133,7 @@ const cantidadEn = (token, item) => escritasPor(token).filter((e) => e.item === 
     await ProductVariant.destroy({ where: { id: vs.map((v) => v.id) } });
     await Product.destroy({ where: { sku: { [Op.like]: 'QA-MC-%' } } });
     if (ajeno) await Business.destroy({ where: { id: ajeno.id } });
+    if (destino) await Business.destroy({ where: { id: destino.id } });
   };
   await limpiar();
 
@@ -288,6 +294,9 @@ const cantidadEn = (token, item) => escritasPor(token).filter((e) => e.item === 
     const estadoR = ml.leerState(new URL(ml.urlAutorizacion(negocio.id, { intencion: D.id })).searchParams.get('state'));
     chk('o la cuenta que se reconecta', D.id, estadoR.intencion);
     for (const [code, user] of [['cD', U.D], ['cE', U.E], ['cF', U.F], ['cG', U.G], ['cX', U.X]]) PERFILES.set(code, { user_id: user, nickname: `NICK_${user}` });
+    const moverDe = (m) => ml.leerState(new URL(ml.urlAutorizacion(negocio.id, { intencion: 'nueva', mover: m })).searchParams.get('state')).mover;
+    chk('el state firmado con mover lo devuelve; sin mover o con algo que no son dígitos, null', ['123', null, null],
+      [moverDe('123'), estado.mover, moverDe('12a;')]);
     const antes = await MercadoLibreAccount.count({ where: { businessId: negocio.id } });
     const rec = await ml.conectarConCodigo({ businessId: negocio.id, code: 'cD', intencion: D.id });
     chk('reconectar la misma no crea otra fila', [D.id, antes], [rec.id, await MercadoLibreAccount.count({ where: { businessId: negocio.id } })]);
@@ -306,6 +315,16 @@ const cantidadEn = (token, item) => escritasPor(token).filter((e) => e.item === 
     const eOtro = await falla(() => ml.conectarConCodigo({ businessId: negocio.id, code: 'cX', intencion: 'nueva' }));
     chk('el vendedor de otro negocio no se puede conectar acá', 409, eOtro?.status);
     chk('y la cuenta de X sigue siendo de X', X.id, (await MercadoLibreAccount.findByPk(cuentaX.id)).businessId);
+    chk('el rechazo trae el código, el nick y una pista que no es el nombre entero', ['ML_EN_OTRO_NEGOCIO', `NICK_${U.X}`, U.X, true],
+      [eOtro?.codigo, eOtro?.nickname, eOtro?.mlUserId, Boolean(eOtro?.pista) && eOtro.pista !== 'QA multicuenta' && 'QA multicuenta'.startsWith(eOtro.pista.replace('…', ''))]);
+    const eOtroVend = await falla(() => ml.conectarConCodigo({ businessId: negocio.id, code: 'cX', intencion: 'nueva', mover: U.D }));
+    chk('con mover de OTRO vendedor sigue rechazando', ['ML_EN_OTRO_NEGOCIO', X.id], [eOtroVend?.codigo, (await MercadoLibreAccount.findByPk(cuentaX.id)).businessId]);
+    const ePase = await falla(() => ml.conectarConCodigo({ businessId: negocio.id, code: 'cX', intencion: A.id, mover: U.X }));
+    chk('pasarla mientras se reconecta otra: 409 "Autorizaste otra cuenta" y sigue en X', [409, true, X.id],
+      [ePase?.status, String(ePase?.message).startsWith('Autorizaste otra cuenta'), (await MercadoLibreAccount.findByPk(cuentaX.id)).businessId]);
+    const eTopePase = await falla(() => ml.conectarConCodigo({ businessId: negocio.id, code: 'cX', intencion: 'nueva', mover: U.X }));
+    chk('con el negocio en el tope: 409 y la cuenta SIGUE en X (el tope se mira antes de sacarla)', [409, true, X.id],
+      [eTopePase?.status, String(eTopePase?.message).includes('hasta 5 cuentas') && !eTopePase?.codigo, (await MercadoLibreAccount.findByPk(cuentaX.id)).businessId]);
     chk('pedir la cuenta de otro negocio: 404', 404, (await falla(() => cuentasMl.cuentaDe(negocio.id, cuentaX.id)))?.status);
     chk('desconectarla desde acá: 404 y sigue ahí', [404, 1],
       [(await falla(() => cuentasMl.desconectar(negocio.id, cuentaX.id)))?.status, await MercadoLibreAccount.count({ where: { id: cuentaX.id } })]);
@@ -375,12 +394,40 @@ const cantidadEn = (token, item) => escritasPor(token).filter((e) => e.item === 
     chk('la nueva principal es otra cuenta propia', true, (await cuentasMl.cuentaPrincipal(negocio.id)).id !== A.id);
     chk('los vínculos y guías que eran de la principal se van con ella (no los hereda otro vendedor)', [0, 0],
       [await MercadoLibreLink.count({ where: { id: lNull.id } }), await MercadoLibreGuia.count({ where: { id: gNull.id } })]);
+
+    // ── 15 ──────────────────────────────────────────────────────────
+    tit('15. PASAR UNA CUENTA A OTRO NEGOCIO (CONFIRMADO POR EL USUARIO)');
+    const Y = await Business.create({ nombreNegocio: 'QA destino', ownerNombre: 'qa', ownerApellido: 'qa', cuit: '20999999992', email: EMAIL_Y, passwordHash: 'x' });
+    // La cuenta de X (y lo que cuelga de ella) pasa a Y: X deja de sincronizarla y sus revendedores quedan bloqueados.
+    const cuentaXDe = (await MercadoLibreAccount.findOne({ where: { mlUserId: U.X } }));
+    await ProductoCuentaMl.create({ businessId: X.id, productId: P1.p.id, mlAccountId: cuentaXDe.id });
+    const rev = await Employee.create({ businessId: X.id, dni: '99999991', nombre: 'Rev', apellido: 'QA', email: EMAIL_REV, mlAccountIds: [cuentaXDe.id] });
+    const pedX = await PedidoPlataforma.create({ businessId: X.id, plataforma: 'mercadolibre', pedidoExterno: '99100041', estado: 'aceptado', mlAccountId: cuentaXDe.id });
+    const pasada = await ml.conectarConCodigo({ businessId: Y.id, code: 'cX', intencion: 'nueva', mover: U.X });
+    chk('la cuenta queda en Y: propia, prioridad 1, y no queda ninguna fila de ese vendedor en X', [Y.id, 'propia', 1, [Y.id]],
+      [pasada.businessId, pasada.tipo, pasada.prioridad, (await MercadoLibreAccount.findAll({ where: { mlUserId: U.X } })).map((c) => c.businessId)]);
+    chk('las asignaciones de producto de la cuenta en X se borraron', 0, await ProductoCuentaMl.count({ where: { mlAccountId: cuentaXDe.id } }));
+    chk('el revendedor de X quedó con [] (bloqueado), no con null', '[]', (await Employee.findByPk(rev.id)).getDataValue('mlAccountIds'));
+    await pedX.reload();
+    chk('el pedido histórico sigue en X, sin cuenta', [X.id, null], [pedX.businessId, pedX.mlAccountId]);
+    ORDENES.set('99100042', orden(99100042, P1.v.sku));
+    const rY = await mlPedidos.procesarNotificacion({ topic: 'orders_v2', resource: '/orders/99100042', userId: U.X });
+    chk('desde ahora las notificaciones de ese vendedor van a Y', Y.id, (await PedidoPlataforma.findByPk(rY.pedidoId))?.businessId);
+
+    // La fila de un negocio que ya no existe no frena a nadie: pasa sola, sin preguntar.
+    const sinNegocio = ((await Business.max('id')) || 0) + 1000;
+    await MercadoLibreAccount.create({ businessId: sinNegocio, mlUserId: U.H, nickname: 'HUERFANA', accessToken: 'x', refreshToken: 'x', tokenExpiraEn: new Date() });
+    PERFILES.set('cH', { user_id: U.H, nickname: `NICK_${U.H}` });
+    const huerfana = await ml.conectarConCodigo({ businessId: Y.id, code: 'cH', intencion: 'nueva' });
+    chk('una cuenta de un negocio que no existe pasa sola: queda una fila, en Y', [[Y.id], Y.id],
+      [(await MercadoLibreAccount.findAll({ where: { mlUserId: U.H } })).map((c) => c.businessId), huerfana.businessId]);
   } finally {
     tit('Limpieza');
     await limpiar();
     chk('no queda ninguna cuenta de prueba', 0, await MercadoLibreAccount.count({ where: { mlUserId: Object.values(U) } }));
     chk('ni sus pedidos', 0, await PedidoPlataforma.count({ where: { pedidoExterno: { [Op.like]: '9910%' } } }));
-    chk('ni el negocio de prueba', 0, await Business.count({ where: { email: EMAIL_X } }));
+    chk('ni el negocio de prueba', 0, await Business.count({ where: { email: [EMAIL_X, EMAIL_Y] } }));
+    chk('ni el revendedor', 0, await Employee.count({ where: { email: EMAIL_REV } }));
     ml.marcarParaSync = sinAvisos;
   }
 

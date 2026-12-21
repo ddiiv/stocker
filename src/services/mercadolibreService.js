@@ -24,7 +24,7 @@ const { NO_ES_FERIA } = require('../utils/feria');
 const crypto = require('crypto');
 const https = require('https');
 const axios = require('axios');
-const { MercadoLibreAccount, MercadoLibreLink, ProductVariant, Product, VariantStock } = require('../models');
+const { MercadoLibreAccount, MercadoLibreLink, ProductVariant, Product, VariantStock, Business } = require('../models');
 const cuentas = require('./mercadolibreCuentasService');
 const stockService = require('./stockService');
 const packService = require('./packService');
@@ -186,9 +186,11 @@ function generarPkce() {
  * `intencion` dice para qué se autoriza: 'nueva' (sumar una cuenta) o el id de la cuenta que se reconecta.
  * Va firmada con el resto: el callback no puede decidir por su cuenta qué cuenta pisar.
  */
-function firmarState(businessId, verifier = null, intencion = 'nueva') {
+function firmarState(businessId, verifier = null, intencion = 'nueva', mover = null) {
   const payload = { tipo: 'ml_oauth', businessId, i: intencion === 'nueva' ? 'nueva' : Number(intencion) };
   if (verifier) payload.v = verifier;
+  // `mover`: el vendedor que el usuario ya aceptó pasar desde otro negocio. Firmado, el callback no lo puede inventar.
+  if (mover) payload.m = mover;
   return signToken(payload, { expiresIn: '10m' });
 }
 
@@ -202,20 +204,21 @@ function leerState(state) {
     // y usado dentro de sus diez minutos. Se deja pasar sin él.
     // Un state anterior a las cuentas múltiples no trae intención: es 'nueva'.
     const intencion = Number.isInteger(payload.i) && payload.i > 0 ? payload.i : 'nueva';
-    return { businessId, verifier: payload.v || null, intencion };
+    const mover = typeof payload.m === 'string' && /^\d{1,30}$/.test(payload.m) ? payload.m : null;
+    return { businessId, verifier: payload.v || null, intencion, mover };
   } catch {
     return null; // firma inválida, vencido o manipulado
   }
 }
 
-function urlAutorizacion(businessId, { intencion = 'nueva' } = {}) {
+function urlAutorizacion(businessId, { intencion = 'nueva', mover = null } = {}) {
   const c = config();
   const pkce = usaPkce() ? generarPkce() : null;
   const params = new URLSearchParams({
     response_type: 'code',
     client_id:     c.clientId,
     redirect_uri:  c.redirectUri,
-    state:         firmarState(businessId, pkce?.verifier || null, intencion),
+    state:         firmarState(businessId, pkce?.verifier || null, intencion, mover),
   });
   if (pkce) {
     params.set('code_challenge', pkce.challenge);
@@ -225,7 +228,7 @@ function urlAutorizacion(businessId, { intencion = 'nueva' } = {}) {
 }
 
 /** Canjea el `code` del callback por tokens y guarda la cuenta. */
-async function conectarConCodigo({ businessId, code, verifier = null, intencion = 'nueva' }) {
+async function conectarConCodigo({ businessId, code, verifier = null, intencion = 'nueva', mover = null }) {
   const c = config();
   const cuerpo = {
     grant_type:    'authorization_code',
@@ -259,14 +262,16 @@ async function conectarConCodigo({ businessId, code, verifier = null, intencion 
   /*
    * Un negocio puede tener varias cuentas: autorizar NO reemplaza la que había.
    *   · si ese vendedor ya está en este negocio, se reconecta esa fila (tokens nuevos);
-   *   · si está en OTRO negocio, se rechaza: la notificación manda las ventas al negocio de su user_id;
+   *   · si está en OTRO negocio, se rechaza (ML_EN_OTRO_NEGOCIO) y la pantalla pregunta; si el usuario acepta vuelve
+   *     con `mover` y recién ahí se le saca al otro negocio (la notificación manda las ventas al negocio de su user_id).
+   *     Si ese negocio ya no existe, pasa sola;
    *   · si no está, es una cuenta nueva (con tope), o —si se pidió reconectar una— tiene que ser la misma de ML.
    */
-  const previa = await MercadoLibreAccount.findOne({ where: { mlUserId: valores.mlUserId } });
+  // Con repetidos de antes de v4.40 gana la fila de este negocio.
+  const filas = await MercadoLibreAccount.findAll({ where: { mlUserId: valores.mlUserId }, order: [['id', 'ASC']] });
+  const previa = filas.find((f) => f.businessId === businessId);
+  const ajenas = filas.filter((f) => f.businessId !== businessId);
   if (previa) {
-    if (previa.businessId !== businessId) {
-      throw Object.assign(new Error('Esa cuenta de Mercado Libre ya está conectada a otro negocio de Stocker.'), { status: 409 });
-    }
     // Reconectar A autorizando al vendedor de B no es reconectar A (y devolvería B como si lo fuera).
     if (intencion !== 'nueva' && previa.id !== Number(intencion)) {
       throw Object.assign(new Error(
@@ -276,6 +281,30 @@ async function conectarConCodigo({ businessId, code, verifier = null, intencion 
     }
     await previa.update(valores);
     return previa;
+  }
+
+  if (ajenas.length) {
+    if (intencion !== 'nueva') {
+      throw Object.assign(new Error(
+        `Autorizaste otra cuenta de Mercado Libre (${valores.nickname || valores.mlUserId}) y no la que querías reconectar. `
+        + 'Para sumar una cuenta distinta, usá "Agregar cuenta".',
+      ), { status: 409 });
+    }
+    const negocios = await Business.findAll({ where: { id: ajenas.map((f) => f.businessId) }, attributes: ['id', 'nombreNegocio'] });
+    if (negocios.length && mover !== valores.mlUserId) {
+      const nombre = String(negocios[0].nombreNegocio || '');
+      throw Object.assign(new Error('Esa cuenta de Mercado Libre está conectada a otro negocio de Stocker.'), {
+        status: 409, codigo: 'ML_EN_OTRO_NEGOCIO', mlUserId: valores.mlUserId, nickname: valores.nickname,
+        pista: nombre.length > 3 ? `${nombre.slice(0, 3)}…` : nombre,
+      });
+    }
+    // El tope de este negocio se mira ANTES de sacarla del otro: si no entra, allá sigue conectada.
+    if ((await cuentas.cuentasDelNegocio(businessId)).length >= cuentas.MAX_CUENTAS_NEGOCIO) {
+      throw Object.assign(new Error(`Un negocio puede conectar hasta ${cuentas.MAX_CUENTAS_NEGOCIO} cuentas de Mercado Libre.`), { status: 409 });
+    }
+    // shortcut: desconectar allá y crear acá no son atómicos; si el create falla la cuenta queda libre y reintentar la conecta sin conflicto.
+    for (const f of ajenas) await cuentas.desconectar(f.businessId, f.id);
+    log.warn('mercadolibre', 'cuenta de ML pasada de negocio', { desde: ajenas.map((f) => f.businessId), hacia: businessId });
   }
 
   if (intencion !== 'nueva') {

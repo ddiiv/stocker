@@ -214,7 +214,9 @@ const authUrl = async (req, res, next) => {
         return res.status(409).json({ message: `Un negocio puede conectar hasta ${cuentasMl.MAX_CUENTAS_NEGOCIO} cuentas de Mercado Libre.` });
       }
     }
-    res.json({ url: ml.urlAutorizacion(req.auth.businessId, { intencion: pedida ? pedida.id : 'nueva' }) });
+    // `?mover=<mlUserId>`: el usuario aceptó pasar esa cuenta desde otro negocio. Sólo al sumar, nunca al reconectar.
+    const mover = /^\d{1,30}$/.test(String(req.query.mover || '')) ? String(req.query.mover) : null;
+    res.json({ url: ml.urlAutorizacion(req.auth.businessId, { intencion: pedida ? pedida.id : 'nueva', mover: pedida ? null : mover }) });
   } catch (e) { next(e); }
 };
 
@@ -245,11 +247,15 @@ const callback = async (req, res, next) => {
     // El verifier de PKCE vuelve adentro del state: es la mitad que prueba que
     // este `code` es del pedido que salió de acá y no de otro.
     const cuenta = await ml.conectarConCodigo({
-      businessId: abierto.businessId, code, verifier: abierto.verifier, intencion: abierto.intencion,
+      businessId: abierto.businessId, code, verifier: abierto.verifier, intencion: abierto.intencion, mover: abierto.mover,
     });
     // Se dice qué cuenta quedó conectada: la pantalla la resalta entre las del negocio.
     volver({ ml_ok: '1', cuenta: String(cuenta.id) });
   } catch (e) {
+    // La cuenta está en otro negocio: la pantalla pregunta si se pasa y, si acepta, vuelve a autorizar con `?mover=`.
+    if (e.codigo === 'ML_EN_OTRO_NEGOCIO') {
+      return res.redirect(`/plataformas/mercadolibre?${new URLSearchParams({ ml_mover: e.mlUserId, nick: e.nickname || '', pista: e.pista || '' })}`);
+    }
     const detalle = e.response?.data?.message || e.message;
     res.redirect(`/plataformas/mercadolibre?${new URLSearchParams({ ml_error: detalle })}`);
   }
