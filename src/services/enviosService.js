@@ -47,7 +47,7 @@ export async function abrirPdfJornada(filtros = {}) {
   if (filtros.filtro) params.filtro = filtros.filtro;
 
   const { data } = await http.get("/envios/del-dia/pdf", { params, responseType: "blob" });
-  const url = URL.createObjectURL(data);
+  const url = URL.createObjectURL(new Blob([data], { type: "application/pdf" }));
   window.open(url, "_blank", "noopener");
   /*
    * Se libera después de que el navegador lo abrió. Revocarlo enseguida deja
@@ -93,7 +93,7 @@ export async function abrirEtiquetas(envioIds, cuentaId) {
     }
     throw e;
   }
-  const url = URL.createObjectURL(respuesta.data);
+  const url = URL.createObjectURL(new Blob([respuesta.data], { type: "application/pdf" }));
   ventana.location.href = url;
   setTimeout(() => URL.revokeObjectURL(url), 60000);
   const n = Number(respuesta.headers?.["x-etiquetas"]);

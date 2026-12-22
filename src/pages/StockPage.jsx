@@ -74,15 +74,20 @@ export default function StockPage() {
     if (canView(user, "integraciones")) getMlCuentas().then((r) => setCuentasMl(r.cuentas)).catch(() => {});
   }, [user]);
 
+  // Lo que se está mirando AHORA: la pausa tarda y, al volver, hay que recargar con la búsqueda y la página de ese momento, no las del clic.
+  const vista = useRef({});
+  vista.current = { search, catalogo, filtros, page };
+
   // Pausar o reanudar en UNA cuenta de ML: el servidor deja la cantidad en 0 (persistente) o la repone en la próxima sincronización.
   async function pausarEn(cuentaId, nombre, variantes, pausar) {
     setPausando(true); setError(""); setAviso("");
     try {
       const r = await pausarMl(cuentaId, variantes.map((v) => v.id), pausar);
-      const dicho = [...(r.avisos || []), ...(r.omitidas || []).map((o) => o.motivo)];
+      const dicho = [...new Set([...(r.avisos || []), ...(r.omitidas || []).map((o) => o.motivo)])];
       setAviso(`${nombre}: ${r.cambiadas.length} variante(s) ${pausar ? "pausada(s)" : "reanudada(s)"}.${dicho.length ? ` ${dicho.join(" ")}` : ""}`);
       window.scrollTo({ top: 0, behavior: "smooth" });
-      await load(search, catalogo, filtros, page);
+      const ahora = vista.current;
+      await load(ahora.search, ahora.catalogo, ahora.filtros, ahora.page);
     } catch (e) {
       setError(e.response?.data?.message || "No se pudo cambiar la pausa en Mercado Libre.");
     } finally {
@@ -189,8 +194,10 @@ export default function StockPage() {
     if (!confirm(`¿Eliminar el producto "${g.title}" y todas sus variantes? Esta acción no se puede deshacer.`)) return;
     try {
       // Un grupo puede tener varios productos padre; los eliminamos todos
-      await Promise.all(g.variants.map((v) => deleteProduct(v.productId)));
+      const rs = await Promise.all([...new Set(g.variants.map((v) => v.productId))].map((id) => deleteProduct(id)));
+      const avisos = [...new Set(rs.flatMap((r) => r?.avisos || []))];
       await load(search, catalogo, filtros, page);
+      if (avisos.length) alert(avisos.join("\n"));
     } catch (err) {
       alert(err.response?.data?.message || "Error al eliminar el producto");
     }
@@ -459,7 +466,7 @@ export default function StockPage() {
                                 <EanDeVariante id={v.id} codigoBarras={v.codigoBarras} />
                               </td>
                               <td className="px-3 py-2">
-                                <div className="flex flex-wrap gap-1.5">{chipsMl([v]) || <span className="text-ink-400">—</span>}</div>
+                                <div className="flex flex-wrap gap-1.5">{(v.sincronizadoCon || v.pausadoEnMl) ? chipsMl([v]) : <span className="text-ink-400">—</span>}</div>
                               </td>
                               <td className="px-3 py-2 text-right">
                                 <span className={`badge ${v.stock === 0 ? "badge-out" : v.stock <= v.stockMinimo ? "badge-low" : "badge-ok"}`}>{v.stock} un.</span>
@@ -509,9 +516,11 @@ function ChipsMl({ variantes, cuentas, puedeEditar, ocupado, onPausar }) {
   const principalId = cuentas?.find((c) => c.principal)?.id ?? cuentas?.[0]?.id ?? 0;
   const porCuenta = new Map();
   const de = (id) => { if (!porCuenta.has(id)) porCuenta.set(id, { publicadas: new Set(), pausadas: new Set() }); return porCuenta.get(id); };
+  // Una marca de una cuenta que ya no existe no se muestra: sería un chip clickeable que da 404.
+  const existe = (id) => !cuentas || !id || cuentas.some((c) => c.id === id);
   for (const v of variantes) {
-    for (const id of cuentasDeMarca(v.sincronizadoCon, principalId)) de(id).publicadas.add(v.id);
-    for (const id of cuentasDeMarca(v.pausadoEnMl, principalId)) { de(id).publicadas.add(v.id); de(id).pausadas.add(v.id); }
+    for (const id of cuentasDeMarca(v.sincronizadoCon, principalId)) if (existe(id)) de(id).publicadas.add(v.id);
+    for (const id of cuentasDeMarca(v.pausadoEnMl, principalId)) if (existe(id)) { de(id).publicadas.add(v.id); de(id).pausadas.add(v.id); }
   }
   if (!porCuenta.size) return null;
   const varias = cuentas?.length > 1;
@@ -519,7 +528,9 @@ function ChipsMl({ variantes, cuentas, puedeEditar, ocupado, onPausar }) {
     const nombre = cuentas?.find((c) => c.id === id)?.nombre || "Mercado Libre";
     const todasPausadas = pausadas.size > 0 && pausadas.size === publicadas.size;
     const parcial = variantes.length > 1 && publicadas.size < variantes.length;
-    const reanuda = variantes.every((v) => pausadas.has(v.id));
+    // Sólo las que están en esa cuenta: pausar la publicación entera no marca variantes que ahí no se publican.
+    const afectadas = variantes.filter((v) => publicadas.has(v.id));
+    const reanuda = afectadas.every((v) => pausadas.has(v.id));
     const entera = variantes.length > 1 ? `la publicación entera (${variantes.length} variantes)` : "esta variante";
     const clases = `inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
       todasPausadas ? "bg-paper-200 text-ink-600" : parcial || pausadas.size ? "bg-brass-50 text-brass-700" : "bg-teal-50 text-teal-600"}`;
@@ -536,13 +547,13 @@ function ChipsMl({ variantes, cuentas, puedeEditar, ocupado, onPausar }) {
     if (!puedeEditar || !id) return <span key={id} className={clases} title={titulo}>{texto}</span>;
     return (
       <button
-        key={id} type="button" disabled={ocupado} className={`${clases} hover:opacity-80 disabled:opacity-50`}
+        key={id} type="button" disabled={ocupado} className={`${clases} min-h-11 hover:opacity-80 disabled:opacity-50 sm:min-h-0`}
         title={`${titulo} Tocá para ${reanuda ? "reanudar" : "pausar"}.`}
         onClick={() => {
           const ok = reanuda
             ? confirm(`¿Reanudar ${entera} en ${nombre}? El stock se repone en la próxima sincronización.`)
             : confirm(`¿Pausar ${entera} en ${nombre}? Queda en 0 y la sincronización no la vuelve a activar hasta que la reanudes.`);
-          if (ok) onPausar(id, nombre, variantes, !reanuda);
+          if (ok) onPausar(id, nombre, afectadas, !reanuda);
         }}
       >
         {texto}

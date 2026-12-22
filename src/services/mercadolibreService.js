@@ -58,7 +58,7 @@ export async function getMlCuentas() {
  * una (409 si el negocio ya está en el tope).
  */
 export async function getMlAuthUrl(cuentaId, mover) {
-  // `mover` (mlUserId) es el segundo viaje de "pasar la cuenta a este negocio": el back lo firma en el state.
+  // `mover` es el pase firmado que devolvió el callback (ml_mover) en el segundo viaje de "pasar la cuenta a este negocio".
   const { data } = await base.get("/mercadolibre/auth-url", { params: cuentaId ? { cuentaId } : (mover ? { mover } : undefined) });
   return data.url;
 }

@@ -110,11 +110,10 @@ export default function MercadoLibrePage() {
     const mover = params.get("ml_mover");
     if (mover) {
       const nick = params.get("nick") || "esa cuenta";
-      const pista = params.get("pista") || "otro negocio";
-      ["ml_mover", "nick", "pista"].forEach((k) => params.delete(k));
+      ["ml_mover", "nick"].forEach((k) => params.delete(k));
       setParams(params, { replace: true });
       if (confirm(
-        `La cuenta de Mercado Libre "${nick}" está conectada a otro negocio de Stocker («${pista}»).\n\n` +
+        `La cuenta de Mercado Libre "${nick}" está conectada a otro negocio de Stocker.\n\n` +
         "Si la pasás a este negocio, aquel deja de sincronizarla: allá se borran los vínculos, las guías de talles y " +
         "las asignaciones de productos de esa cuenta (sus ventas viejas quedan donde están). " +
         "Mercado Libre te va a pedir autorizar otra vez.\n\n¿Pasarla a este negocio?"
@@ -122,7 +121,7 @@ export default function MercadoLibrePage() {
         getMlAuthUrl(null, mover).then((u) => { window.location.href = u; })
           .catch((e) => setError(e.response?.data?.message || "No se pudo iniciar la conexión"));
       } else {
-        setError(`No se conectó "${nick}": sigue en el otro negocio («${pista}»). Desconectala desde allá o volvé a intentar y aceptá el pase.`);
+        setError(`No se conectó "${nick}": sigue en el otro negocio. Desconectala desde allá o volvé a intentar y aceptá el pase.`);
       }
     }
   }, []);
@@ -272,7 +271,7 @@ export default function MercadoLibrePage() {
     try {
       const r = await runMlSync(aSincronizar);
       setPreview(r);
-      setAviso(`Sincronización lista: ${r.resumen.actualizados} actualizadas, ${r.resumen.sinCambios} sin cambios${r.resumen.errores ? `, ${r.resumen.errores} con error` : ""}.`);
+      setAviso(`Sincronización lista: ${r.resumen.actualizados} actualizadas, ${r.resumen.sinCambios} sin cambios${r.resumen.errores ? `, ${r.resumen.errores} con error` : ""}.${r.avisos?.length ? ` ${r.avisos.join(" ")}` : ""}`);
       cargar();
     } catch (e) {
       setError(e.response?.data?.message || "Error al sincronizar");
@@ -653,6 +652,12 @@ export default function MercadoLibrePage() {
                     Ningún SKU de Stocker coincide con las publicaciones de MercadoLibre. Cargá el SKU en tus publicaciones
                     de ML, o creá vínculos manuales acá abajo.
                   </p>
+                </Card>
+              )}
+
+              {preview.noAsignadosMl?.length > 0 && (
+                <Card className="mb-5">
+                  <p className="text-sm text-ink-950">{preview.noAsignadosMl.length} publicación(es) de productos que no van a esta cuenta se van a poner en 0: asignalos en la matriz si querés venderlos acá.</p>
                 </Card>
               )}
 

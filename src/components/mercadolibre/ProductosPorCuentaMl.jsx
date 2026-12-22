@@ -121,7 +121,7 @@ export default function ProductosPorCuentaMl() {
     if (hayQuitas && !confirm("Lo que está publicado en las cuentas de las que sacás productos queda en 0 (pausado) ahí. ¿Guardar?")) return;
     const cambios = cambiados.flatMap((g) => g.ids.map((productId) => ({ productId, cuentaIds: [...borrador[g.sku]] })));
     const titulos = new Map((d?.productos || []).map((p) => [p.productId, p.titulo]));
-    const fallas = []; const avisos = []; let ok = 0;
+    const fallas = []; const avisos = []; let ok = 0; let hecho = 0; let cortado = false;
     setError(""); setResultado(null); setNota("");
     try {
       // De a una tanda, una detrás de otra: cada producto va en su transacción y un error queda en su fila.
@@ -130,12 +130,18 @@ export default function ProductosPorCuentaMl() {
         const r = await setProductosPorCuentaMl(cambios.slice(i, i + TANDA));
         ok += r.ok; avisos.push(...(r.avisos || []));
         fallas.push(...r.resultados.filter((x) => !x.ok).map((x) => ({ ...x, titulo: titulos.get(x.productId) })));
+        hecho = Math.min(i + TANDA, cambios.length);
       }
     } catch (e) {
-      setError(mensajeDe(e, "Se cortó el guardado: lo de las tandas anteriores quedó hecho."));
+      cortado = true;
+      setError(mensajeDe(e, "Se cortó el guardado: lo de las tandas anteriores quedó hecho; lo que falta sigue tildado para guardarlo de nuevo."));
     } finally { setGuardando(""); }
     setResultado({ ok, fallas, avisos });
-    setBorrador({});
+    // Cortado a mitad: sólo se descarta lo ya mandado; el resto queda tildado en vez de perderse sin decir cuáles eran.
+    if (cortado) {
+      const mandados = new Set(cambios.slice(0, hecho).map((c) => c.productId));
+      setBorrador(Object.fromEntries(cambiados.filter((g) => g.ids.some((id) => !mandados.has(id))).map((g) => [g.sku, borrador[g.sku]])));
+    } else setBorrador({});
     await cargar();
   }
 
@@ -194,8 +200,8 @@ export default function ProductosPorCuentaMl() {
                   {cuentas.map((c) => (
                     <th key={c.id} className="px-3 py-2 align-top font-medium">
                       <span className="block text-ink-900">{c.nombre}{c.principal ? " (principal)" : ""}</span>
-                      <button type="button" className="mt-1 block text-left text-[11px] font-normal text-brass-700 underline disabled:opacity-50" disabled={!!guardando} onClick={() => masivo(c.id, true)}>Marcar todo lo filtrado</button>
-                      <button type="button" className="block text-left text-[11px] font-normal text-brass-700 underline disabled:opacity-50" disabled={!!guardando} onClick={() => masivo(c.id, false)}>Desmarcar todo lo filtrado</button>
+                      <button type="button" className="mt-1 block text-left text-[11px] font-normal text-brass-700 underline disabled:opacity-50" disabled={!!guardando} aria-label={`Marcar todo lo filtrado en ${c.nombre}`} onClick={() => masivo(c.id, true)}>Marcar todo lo filtrado</button>
+                      <button type="button" className="block text-left text-[11px] font-normal text-brass-700 underline disabled:opacity-50" disabled={!!guardando} aria-label={`Desmarcar todo lo filtrado en ${c.nombre}`} onClick={() => masivo(c.id, false)}>Desmarcar todo lo filtrado</button>
                     </th>
                   ))}
                 </tr>
@@ -218,7 +224,7 @@ export default function ProductosPorCuentaMl() {
                             <label className="inline-flex min-h-11 items-center gap-2 sm:min-h-0" title={ultima
                               ? "Un producto sin cuentas va a la principal: para no venderlo ahí, pausalo desde Stock"
                               : lleno ? `Ya está en ${maximo} cuentas (el tope)` : undefined}>
-                              <input type="checkbox" checked={marcada} disabled={ultima || lleno || !!guardando} onChange={() => alternarUna(g, c.id)} />
+                              <input type="checkbox" aria-label={`${g.titulo} · ${c.nombre}`} checked={marcada} disabled={ultima || lleno || !!guardando} onChange={() => alternarUna(g, c.id)} />
                               {g.enMl.has(c.id) && (
                                 <span className="h-2 w-2 rounded-full bg-teal-600" title="Publicado hoy en esta cuenta"><span className="sr-only">En Mercado Libre</span></span>
                               )}

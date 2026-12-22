@@ -157,7 +157,8 @@ export async function deleteVariant(variantId) {
 }
 
 export async function deleteProduct(id) {
-  await http.delete(`/products/${id}`);
+  const { data } = await http.delete(`/products/${id}`);
+  return data;
 }
 
 export function getStockFor() { return { costo: 0, precio: 0, stock: 0, stockMinimo: 5 }; }

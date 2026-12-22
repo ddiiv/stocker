@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Boxes, Search } from "lucide-react";
-import { getMlStock, getMlCuentas, getCuentaMl, pausarMl } from "../services/mercadolibreService";
+import { getMlStock, getCuentaMl, pausarMl } from "../services/mercadolibreService";
 import { useAuth } from "../context/AuthContext";
 import { canEdit } from "../utils/permissions";
 import ConCuentaMl from "../components/mercadolibre/CuentaMl";
@@ -26,22 +26,19 @@ function StockDisponibleContenido() {
   const [error, setError] = useState("");
   const [aviso, setAviso] = useState("");
   const [ocupada, setOcupada] = useState(null);
-  const [cuentaId, setCuentaId] = useState(getCuentaMl);
   const { user } = useAuth();
   const puedePausar = canEdit(user, "integraciones");
   const pedido = useRef(0);
-
-  // Sin cuenta elegida el servidor usa la primera de las suyas (la principal, para el dueño); pausar necesita el id explícito.
-  useEffect(() => {
-    if (cuentaId === null && puedePausar) getMlCuentas().then((r) => setCuentaId(r.cuentas[0]?.id ?? null)).catch(() => {});
-  }, [cuentaId, puedePausar]);
+  // La cuenta que se pausa es la que muestra el listado (la que contestó el servidor), nunca otra: con un
+  // revendedor de prioridad 1 la primera de la lista no es la que se ve.
+  const cuentaId = datos?.cuentaId ?? getCuentaMl();
 
   // Una variante pausada queda en 0 y la sincronización no la repone hasta que se reanude (viene de ahí el `disponible` en 0).
   async function pausar(v) {
     setOcupada(v.variantId); setError(""); setAviso("");
     try {
       const r = await pausarMl(cuentaId, [v.variantId], !v.pausada);
-      const dicho = [...(r.avisos || []), ...(r.omitidas || []).map((o) => o.motivo)];
+      const dicho = [...new Set([...(r.avisos || []), ...(r.omitidas || []).map((o) => o.motivo)])];
       if (dicho.length) setAviso(dicho.join(" "));
       setFiltro((f) => ({ ...f }));
     } catch (e) {

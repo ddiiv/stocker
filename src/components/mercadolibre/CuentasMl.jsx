@@ -54,9 +54,10 @@ export default function CuentasMl({ cuentas, maximo, resaltada, onCuentas, onRec
     )) return;
     setOcupada(c.id); onError(""); onAviso("");
     try {
-      await desconectarCuentaMl(c.id);
+      const r = await desconectarCuentaMl(c.id);
       if (getCuentaMl() === c.id) setCuentaMl(null);
-      onRecargar();
+      await onRecargar();
+      if (r?.data?.avisos?.length) onAviso(r.data.avisos.join(" "));
     } catch (e) {
       onError(msg(e, "No se pudo desconectar la cuenta."));
     } finally { setOcupada(null); }
@@ -70,6 +71,7 @@ export default function CuentasMl({ cuentas, maximo, resaltada, onCuentas, onRec
           <p className="mt-0.5 text-xs text-ink-500">
             {cuentas.length}{maximo ? ` de ${maximo}` : ""}. La principal es la de prioridad más baja: es la que se queda
             con la última unidad.
+            {cuentas.length > 1 && " Asigná los productos de cada cuenta antes de prender su stock: lo que esté publicado en una cuenta y no le toque se pone en 0."}
           </p>
         </div>
         <button className="btn-ghost" onClick={() => ir()} disabled={enTope}>
@@ -141,7 +143,7 @@ export default function CuentasMl({ cuentas, maximo, resaltada, onCuentas, onRec
         cuenta={editando}
         cuentas={cuentas}
         onClose={() => setEditando(null)}
-        onGuardada={(lista) => { setEditando(null); onCuentas(lista); }}
+        onGuardada={(lista, avisos) => { setEditando(null); onCuentas(lista); if (avisos?.length) onAviso(avisos.join(" ")); }}
       />
     </Card>
   );
@@ -186,7 +188,7 @@ function EditarCuentaModal({ cuenta, cuentas, onClose, onGuardada }) {
     }
     try {
       const r = await actualizarCuentaMl(cuenta.id, cambios);
-      onGuardada(r.cuentas);
+      onGuardada(r.cuentas, r.avisos);
     } catch (e2) {
       setErr(msg(e2, "No se pudo guardar la cuenta."));
     } finally { setGuardando(false); }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Download, Search } from "lucide-react";
 import Modal from "../ui/Modal";
 import { getLiquidacionMl } from "../../services/mercadolibreService";
@@ -23,15 +23,21 @@ export default function LiquidacionMl({ cuenta, onClose }) {
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState("");
 
+  // Sólo vale la última consulta: una respuesta vieja (otra cuenta, otro período) no puede pisar los números de la que se mira.
+  const pedido = useRef(0);
+
   async function consultar(d = desde, h = hasta) {
     if (!d || !h) return setError("Elegí desde y hasta.");
+    const n = ++pedido.current;
     setCargando(true); setError("");
     try {
-      setLiq(await getLiquidacionMl(cuenta.id, d, h));
+      const r = await getLiquidacionMl(cuenta.id, d, h);
+      if (n === pedido.current) setLiq(r);
     } catch (e) {
+      if (n !== pedido.current) return;
       setLiq(null);
       setError(mensajeDe(e, "No se pudo armar la liquidación."));
-    } finally { setCargando(false); }
+    } finally { if (n === pedido.current) setCargando(false); }
   }
 
   // Al abrir, el mes corriente.
