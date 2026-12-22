@@ -9,6 +9,20 @@ const { log, sinDatos } = require('../utils/logger');
 const { Op } = require('sequelize');
 const cuentasMl = require('../services/mercadolibreCuentasService');
 const { MercadoLibreLink, BusinessLocation, Client } = require('../models');
+const crypto = require('crypto');
+const { signToken, verifyToken } = require('../utils/jwt');
+const { isSecureRequest } = require('../utils/authCookie');
+
+// La cookie que ata el OAuth al navegador que lo inició (ver authUrl y callback).
+const COOKIE_OAUTH = 'ml_oauth';
+const RUTA_CALLBACK = '/api/mercadolibre/callback';
+
+// Un error de la red de ML no es un bug nuestro: 401 pide reconectar y lo demás, reintentar.
+const errorDeMl = (e) => {
+  if (!e?.isAxiosError && !e?.response) return e;
+  return Object.assign(new Error(e.response?.status === 401
+    ? 'Reconectá la cuenta de Mercado Libre.' : 'Mercado Libre no respondió, reintentá.'), { status: e.response?.status === 401 ? 409 : 502 });
+};
 
 /*
  * La cuenta de ML sobre la que opera una ruta: `?cuentaId=` o, sin pedirla, la principal. Se valida contra el
@@ -117,6 +131,10 @@ const actualizarCuenta = async (req, res, next) => {
     const cambios = {};
     const error = (message) => Object.assign(new Error(message), { status: 400 });
 
+    // Un objeto o un arreglo pasaría por String()/Number() y se guardaría como "[object Object]" o como 5.
+    for (const campo of ['etiqueta', 'prioridad', 'colchon', 'gananciaPct', 'gananciaTope']) {
+      if (b[campo] !== null && typeof b[campo] === 'object') throw error(`"${campo}" no es válido.`);
+    }
     if (b.etiqueta !== undefined) {
       const e = String(b.etiqueta ?? '').trim();
       if (e.length > 60) throw error('La etiqueta puede tener hasta 60 caracteres.');
@@ -134,7 +152,9 @@ const actualizarCuenta = async (req, res, next) => {
     if (b.clientId !== undefined) {
       if (b.clientId === null || b.clientId === '') cambios.clientId = null;
       else {
-        const cliente = await Client.findOne({ where: { id: Number(b.clientId), businessId }, attributes: ['id'] });
+        const idCliente = Number(b.clientId);
+        if (typeof b.clientId === 'object' || !Number.isInteger(idCliente) || idCliente <= 0) throw error('Ese cliente no existe en tu negocio.');
+        const cliente = await Client.findOne({ where: { id: idCliente, businessId }, attributes: ['id'] });
         if (!cliente) throw error('Ese cliente no existe en tu negocio.');
         cambios.clientId = cliente.id;
       }
@@ -147,18 +167,18 @@ const actualizarCuenta = async (req, res, next) => {
     if (b.colchon !== undefined) {
       const n = Number(b.colchon);
       if (b.colchon === null || b.colchon === '') {
-        const cfg = JSON.parse(cuenta.publicarConfig || '{}') || {};
+        const cfg = cuentasMl.configDe(cuenta);
         delete cfg.colchon;
         cambios.publicarConfig = JSON.stringify(cfg);
       } else {
         if (!Number.isInteger(n) || n < 0 || n > 1000) throw error('El colchón es un número entero entre 0 y 1000.');
-        cambios.publicarConfig = JSON.stringify({ ...(JSON.parse(cuenta.publicarConfig || '{}') || {}), colchon: n });
+        cambios.publicarConfig = JSON.stringify({ ...cuentasMl.configDe(cuenta), colchon: n });
       }
     }
     // La ganancia del revendedor (gananciaPct y gananciaTope, en publicarConfig). null o '' vuelve al valor de fábrica.
     for (const [campo, tope, nombre] of [['gananciaPct', 1000, 'La ganancia (%)'], ['gananciaTope', 1e7, 'El tope de ganancia']]) {
       if (b[campo] === undefined) continue;
-      const cfg = JSON.parse(cambios.publicarConfig ?? cuenta.publicarConfig ?? '{}') || {};
+      const cfg = cambios.publicarConfig ? JSON.parse(cambios.publicarConfig) : cuentasMl.configDe(cuenta);
       if (b[campo] === null || b[campo] === '') delete cfg[campo];
       else {
         const n = Number(b[campo]);
@@ -167,9 +187,17 @@ const actualizarCuenta = async (req, res, next) => {
       }
       cambios.publicarConfig = JSON.stringify(cfg);
     }
+    const avisos = [];
+    const cambiaReparto = (cambios.prioridad !== undefined && cambios.prioridad !== cuenta.prioridad) || (cambios.tipo !== undefined && cambios.tipo !== cuenta.tipo);
+    if (cambios.activa === false && cuenta.activa !== false) {
+      avisos.push('Sus publicaciones siguen con el último stock: pausalas en Mercado Libre o dejala activa con la sincronización prendida.');
+    }
     if (Object.keys(cambios).length) await cuenta.update(cambios);
+    // Cambió quién es la principal o qué productos le tocan: cada cuenta se pone al día (la que perdió productos los deja en 0).
+    // ML_BARRIDO=off es el interruptor de lo automático hacia ML (las pruebas lo apagan).
+    if (cambiaReparto && process.env.ML_BARRIDO !== 'off') ml.sincronizarCuentasEnSegundoPlano(businessId);
     const cuentas = await listaDeCuentas(businessId);
-    res.json({ ok: true, cuenta: cuentas.find((c) => c.id === cuenta.id), cuentas });
+    res.json({ ok: true, cuenta: cuentas.find((c) => c.id === cuenta.id), cuentas, avisos });
   } catch (e) { next(e); }
 };
 
@@ -236,9 +264,23 @@ const authUrl = async (req, res, next) => {
         return res.status(409).json({ message: `Un negocio puede conectar hasta ${cuentasMl.MAX_CUENTAS_NEGOCIO} cuentas de Mercado Libre.` });
       }
     }
-    // `?mover=<mlUserId>`: el usuario aceptó pasar esa cuenta desde otro negocio. Sólo al sumar, nunca al reconectar.
-    const mover = /^\d{1,30}$/.test(String(req.query.mover || '')) ? String(req.query.mover) : null;
-    res.json({ url: ml.urlAutorizacion(req.auth.businessId, { intencion: pedida ? pedida.id : 'nueva', mover: pedida ? null : mover }) });
+    /*
+     * `?mover=<mt>`: el pase de una cuenta desde otro negocio. `mt` lo firma el callback cuando ML dijo que esa cuenta
+     * ya está conectada (ver más abajo): inventar un mlUserId acá le sacaría la cuenta a otro negocio. Sólo al sumar.
+     */
+    let mover = null;
+    if (!pedida && req.query.mover) {
+      let mt = null;
+      try { mt = verifyToken(String(req.query.mover)); } catch { /* firma inválida o vencido */ }
+      if (mt?.tipo !== 'ml_mover' || mt.businessId !== req.auth.businessId || !/^\d{1,30}$/.test(String(mt.mlUserId))) {
+        return res.status(400).json({ message: 'El pase de cuenta no es válido o venció. Volvé a conectar la cuenta.' });
+      }
+      mover = String(mt.mlUserId);
+    }
+    // El state sólo vale en el navegador que lo pidió: el callback es público y sin esto cualquiera podía mandarle el link a otro.
+    const nonce = crypto.randomBytes(16).toString('base64url');
+    res.cookie(COOKIE_OAUTH, nonce, { httpOnly: true, secure: isSecureRequest(req), sameSite: 'lax', path: RUTA_CALLBACK, maxAge: 10 * 60 * 1000 });
+    res.json({ url: ml.urlAutorizacion(req.auth.businessId, { intencion: pedida ? pedida.id : 'nueva', mover, nonce }) });
   } catch (e) { next(e); }
 };
 
@@ -246,8 +288,11 @@ const authUrl = async (req, res, next) => {
 // ML redirige acá después de que el usuario autoriza. Es una ruta pública
 // (ML no manda nuestro JWT), por eso el businessId viaja en `state`.
 const callback = async (req, res, next) => {
+  let abierto = null;
   try {
     const { code, state, error, error_description: errorDescription } = req.query;
+    const nonce = req.cookies?.[COOKIE_OAUTH];
+    res.clearCookie(COOKIE_OAUTH, { path: RUTA_CALLBACK });
     // Relativo a propósito: el navegador llegó por el dominio del front (que
     // proxea /api), así que volver sin host lo deja en el mismo origen. Evita
     // depender de que FRONTEND_URL esté bien puesta.
@@ -261,9 +306,15 @@ const callback = async (req, res, next) => {
 
     // El state tiene que ser uno que hayamos firmado nosotros: si no, alguien
     // está intentando enganchar su cuenta de ML a un negocio ajeno.
-    const abierto = ml.leerState(state);
+    abierto = ml.leerState(state);
     if (!abierto) {
       return volver({ ml_error: 'La autorización no es válida o venció. Reintentá desde la app.' });
+    }
+    // Y que haya salido de ESTE navegador: la cookie lleva el nonce cuyo hash firmó el state. Sin ella, otro negocio
+    // podía mandarle su link a un vendedor ajeno y quedarse con su cuenta (o sacársela a quien la tenía).
+    const huella = abierto.n && nonce ? ml.huellaDeNonce(nonce) : '';
+    if (!huella || huella.length !== abierto.n.length || !crypto.timingSafeEqual(Buffer.from(huella), Buffer.from(abierto.n))) {
+      return volver({ ml_error: 'La autorización no salió de este navegador. Reintentá desde la app.' });
     }
 
     // El verifier de PKCE vuelve adentro del state: es la mitad que prueba que
@@ -275,8 +326,10 @@ const callback = async (req, res, next) => {
     volver({ ml_ok: '1', cuenta: String(cuenta.id) });
   } catch (e) {
     // La cuenta está en otro negocio: la pantalla pregunta si se pasa y, si acepta, vuelve a autorizar con `?mover=`.
-    if (e.codigo === 'ML_EN_OTRO_NEGOCIO') {
-      return res.redirect(`/plataformas/mercadolibre?${new URLSearchParams({ ml_mover: e.mlUserId, nick: e.nickname || '', pista: e.pista || '' })}`);
+    if (e.codigo === 'ML_EN_OTRO_NEGOCIO' && abierto) {
+      // `ml_mover` es un pase firmado para este negocio y este vendedor, de diez minutos: authUrl no acepta otra cosa.
+      const pase = signToken({ tipo: 'ml_mover', businessId: abierto.businessId, mlUserId: e.mlUserId }, { expiresIn: '10m' });
+      return res.redirect(`/plataformas/mercadolibre?${new URLSearchParams({ ml_mover: pase, nick: e.nickname || '' })}`);
     }
     const detalle = e.response?.data?.message || e.message;
     res.redirect(`/plataformas/mercadolibre?${new URLSearchParams({ ml_error: detalle })}`);
@@ -295,8 +348,9 @@ const disconnect = async (req, res, next) => {
       // La única, aunque sea de un revendedor (que no es "la principal").
       id = todas[0]?.id ?? null;
     }
-    await cuentasMl.desconectar(businessId, id);
-    res.status(204).send();
+    const r = await cuentasMl.desconectar(businessId, id);
+    const avisos = r.alPrincipal ? [`${r.alPrincipal} producto(s) que sólo iban a esta cuenta pasan a la principal: revisalos en la matriz.`] : [];
+    res.json({ ok: true, avisos });
   } catch (e) { next(e); }
 };
 
@@ -304,8 +358,8 @@ const disconnect = async (req, res, next) => {
 const preview = async (req, res, next) => {
   try {
     const resultado = await ml.sincronizarStock(req.auth.businessId, { simular: true, cuentaId: await cuentaIdDe(req) });
-    res.json(resultado);
-  } catch (e) { next(e); }
+    res.json(cuentasMl.paraElAlcance(req.auth, resultado));
+  } catch (e) { next(errorDeMl(e)); }
 };
 
 // POST /api/mercadolibre/sync  → sincroniza de verdad
@@ -318,8 +372,8 @@ const preview = async (req, res, next) => {
  */
 const cobertura = async (req, res, next) => {
   try {
-    res.json(await ml.coberturaMl(req.auth.businessId, { cuentaId: await cuentaIdDe(req) }));
-  } catch (e) { next(e); }
+    res.json(cuentasMl.paraElAlcance(req.auth, await ml.coberturaMl(req.auth.businessId, { cuentaId: await cuentaIdDe(req) })));
+  } catch (e) { next(errorDeMl(e)); }
 };
 
 /*
@@ -354,12 +408,17 @@ const reactivar = async (req, res, next) => {
 const sync = async (req, res, next) => {
   try {
     const { skus } = req.body || {};
+    // Un `skus` que no es una lista (un texto, un objeto) no puede volverse "todo el catálogo".
+    if (skus !== undefined && skus !== null
+      && (!Array.isArray(skus) || skus.length > 5000 || skus.some((x) => typeof x !== 'string'))) {
+      return res.status(400).json({ message: 'skus tiene que ser una lista de SKU (hasta 5000).' });
+    }
     const resultado = await ml.sincronizarStock(req.auth.businessId, {
       cuentaId: await cuentaIdDe(req),
       simular: false,
       skus: Array.isArray(skus) && skus.length ? skus : null,
     });
-    res.json(resultado);
+    res.json(cuentasMl.paraElAlcance(req.auth, resultado));
   } catch (e) { next(e); }
 };
 

@@ -7,7 +7,7 @@ const { ilikeOperator, citar } = require('../utils/sqlHelpers');
 const { exportProductsXlsx, importProductsXlsx } = require('../services/productExcelService');
 const { generarCatalogoXlsx } = require('../services/catalogoService');
 const { exigirCupo } = require('../services/planService');
-const { darDeBaja } = require('../services/bajaVarianteService');
+const { darDeBaja, cerosEnMl } = require('../services/bajaVarianteService');
 const skuService = require('../services/skuService');
 const telaSrv = require('../services/telaService');
 const { generarEtiquetas, asignarCodigosInternos, ASIGNAN_CODIGO, TIPOS_CODIGO, digitoEan } = require('../services/labelService');
@@ -686,14 +686,18 @@ const deleteProduct = async (req, res, next) => {
   try {
     const product = await Product.findOne({ where: { id: req.params.id, businessId: req.auth.businessId } });
     if (!product) return res.status(404).json({ message: 'Producto no encontrado.' });
+    if (!product.activo) return res.json({ ok: true, avisos: [] });
+    // Los SKU de antes de la baja: liberar los códigos los cambia, y es con éstos que están publicados en ML.
+    const variantes = await ProductVariant.findAll({ where: { productId: product.id }, attributes: ['id', 'sku', 'activo'] });
     await sequelize.transaction(async (transaction) => {
       await liberarCodigos({ producto: product }, transaction);
       await product.update({ activo: false }, { transaction });
     });
     // La tienda (isu) se entera ya de que sus variantes dejaron de existir, sin esperar su revisión.
-    const ids = (await ProductVariant.findAll({ where: { productId: product.id }, attributes: ['id'] })).map((v) => v.id);
-    await stockService.avisarLote(req.auth.businessId, ids.map((id) => ({ id })));
-    res.status(204).send();
+    await stockService.avisarLote(req.auth.businessId, variantes.map((v) => ({ id: v.id })));
+    // Ya no está en Stocker: ninguna sincronización lo vuelve a tocar, así que el cero a ML se manda ahora (en todas las cuentas).
+    const avisos = await cerosEnMl(req.auth.businessId, variantes.filter((v) => v.activo && v.sku).map((v) => v.sku));
+    res.json({ ok: true, avisos });
   } catch (error) { next(error); }
 };
 

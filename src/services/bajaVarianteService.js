@@ -52,23 +52,33 @@ async function darDeBaja(variant, { businessId, employeeId = null }) {
 
   const avisos = [];
   if (apartadas) avisos.push(`Tenía ${apartadas} unidad(es) apartada(s) para pedidos online: el pedido sigue en Envíos del Día para despacharlo o cancelarlo.`);
+  // Ya no está en Stocker, así que la sincronización no la va a tocar más: el cero se manda ahora.
+  avisos.push(...await cerosEnMl(businessId, sku));
+  return { apartadas, avisos };
+}
+
+/*
+ * Pone en 0 en ML (en todas las cuentas) lo publicado de unos SKU que ya no se sincronizan. Devuelve los avisos.
+ * El proxy del front corta a los 30 s: si ML demora, se contesta igual y el cero termina solo.
+ */
+async function cerosEnMl(businessId, skus) {
+  const lista = [].concat(skus);
+  const avisos = [];
   try {
-    // Ya no está en Stocker, así que la sincronización no la va a tocar más: el cero se manda ahora.
-    const enMl = ml.dejarEnCero(businessId, sku);
-    // El proxy del front corta a los 30 s: si ML demora, se contesta igual y el cero termina solo.
+    const enMl = ml.dejarEnCero(businessId, lista);
     let reloj;
     const demora = new Promise((listo) => { reloj = setTimeout(listo, ESPERA_ML_MS, null); });
     const r = await Promise.race([enMl, demora]).finally(() => clearTimeout(reloj));
     if (r) avisos.push(...r);
     else {
-      enMl.then((a) => log.warn('baja-variante', 'cero en ML terminado tarde', { businessId, sku, avisos: a.join(' · ').slice(0, 400) }))
-        .catch((e) => log.error('baja-variante', 'no se pudo poner en cero en ML', { businessId, sku, motivo: e.message?.slice(0, 300) }));
-      avisos.push('Mercado Libre está demorando: revisá en unos minutos que esta variante haya quedado en 0 (si no, pausala a mano).');
+      enMl.then((a) => log.warn('baja-variante', 'cero en ML terminado tarde', { businessId, skus: lista.length, avisos: a.join(' · ').slice(0, 400) }))
+        .catch((e) => log.error('baja-variante', 'no se pudo poner en cero en ML', { businessId, skus: lista.length, motivo: e.message?.slice(0, 300) }));
+      avisos.push('Mercado Libre está demorando: revisá en unos minutos que haya quedado en 0 (si no, pausalo a mano).');
     }
   } catch (e) {
-    avisos.push(`La variante se eliminó, pero no se pudo revisar Mercado Libre (${e.message}). Si está publicada, pausala a mano.`);
+    avisos.push(`Se eliminó, pero no se pudo revisar Mercado Libre (${e.message}). Si está publicado, pausalo a mano.`);
   }
-  return { apartadas, avisos };
+  return avisos;
 }
 
-module.exports = { darDeBaja };
+module.exports = { darDeBaja, cerosEnMl };

@@ -34,7 +34,7 @@ const getDelDia = async (req, res, next) => {
       filtro: req.query.filtro || null,
       mlAccountIds: cuentasMl.alcanceDe(req.auth),
     });
-    res.json(jornada);
+    res.json(cuentasMl.paraElAlcance(req.auth, jornada));
   } catch (e) { next(e); }
 };
 

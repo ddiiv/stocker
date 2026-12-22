@@ -57,17 +57,25 @@ sharp.concurrency(1);
 let cola = Promise.resolve();
 // Una procesándose y hasta 3 esperando: con más, el pedido de turno pasaría el tiempo del proxy del front y el usuario vería un error con la foto guardada igual.
 const MAX_EN_COLA = 4;
+// Y de esos lugares, uno o dos por negocio: la cola es del proceso entero y un negocio con 4 pedidos a la vez dejaba a todos los demás sin subir.
+const MAX_POR_NEGOCIO = 2;
 let enEspera = 0;
-const enCola = (fn) => {
-  if (enEspera >= MAX_EN_COLA) return Promise.reject(fallo(503, 'FOTOS_OCUPADO', 'Se están procesando muchas fotos a la vez: probá de nuevo en un momento.'));
+const porNegocio = new Map();
+const enCola = (fn, businessId) => {
+  const propios = porNegocio.get(businessId) || 0;
+  if (enEspera >= MAX_EN_COLA || propios >= MAX_POR_NEGOCIO) return Promise.reject(fallo(503, 'FOTOS_OCUPADO', 'Se están procesando muchas fotos a la vez: probá de nuevo en un momento.'));
   enEspera += 1;
-  const r = cola.then(fn, fn).finally(() => { enEspera -= 1; });
+  porNegocio.set(businessId, propios + 1);
+  const r = cola.then(fn, fn).finally(() => {
+    enEspera -= 1;
+    if ((porNegocio.get(businessId) || 1) <= 1) porNegocio.delete(businessId); else porNegocio.set(businessId, porNegocio.get(businessId) - 1);
+  });
   cola = r.catch(() => {});
   return r;
 };
 
 /** Una foto subida → los 4 archivos (400/800/1200 webp y 1200 jpg), sin EXIF (ni GPS) y girada según el EXIF. */
-function procesar(original) {
+function procesar(original, businessId) {
   return enCola(async () => {
     let meta;
     try {
@@ -90,7 +98,7 @@ function procesar(original) {
       log.warn('fotos', 'foto dañada al convertir', { error: sinDatos(e.message, 120) });
       throw new FotoInvalida('La foto está dañada o quedó incompleta: probá subirla de nuevo.');
     }
-  });
+  }, businessId);
 }
 
 // ── Listados ──────────────────────────────────────────────────────
@@ -188,7 +196,7 @@ async function subir(businessId, productId, archivo, { tipo, color } = {}) {
   // Los topes primero: es barato y evita procesar una foto que no va a entrar.
   await revisarTopes({ businessId, productId: prod.id, ...dest });
   let foto;
-  try { foto = await procesar(archivo); } catch (e) {
+  try { foto = await procesar(archivo, businessId); } catch (e) {
     if (e instanceof FotoInvalida) throw fallo(400, 'FOTO_INVALIDA', e.message);
     throw e;
   }

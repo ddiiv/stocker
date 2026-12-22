@@ -551,7 +551,7 @@ r.delete('/mercadolibre/disconnect',  requireAuth, requirePermission('integracio
 r.get   ('/mercadolibre/cuentas',     requireAuth, requirePermission('integraciones','ver'),    mlCtrl.listarCuentas);
 r.patch ('/mercadolibre/cuentas/:id', requireAuth, requirePermission('integraciones','editar'), mlCtrl.actualizarCuenta);
 // La liquidación de una cuenta de revendedor (lo despachado × precio mayorista). Sólo reporte, no carga ventas.
-r.get   ('/mercadolibre/cuentas/:id/liquidacion', requireAuth, requirePermission('integraciones','ver'), mlCtrl.liquidacion);
+r.get   ('/mercadolibre/cuentas/:id/liquidacion', requireAuth, requirePermission('integraciones','editar'), mlCtrl.liquidacion);
 // Lo que una cuenta puede vender (disponible − margen − colchón) con su precio mayorista; es el stock que ve el revendedor.
 r.get   ('/mercadolibre/stock',       requireAuth, requirePermission('integraciones','ver'),    mlCtrl.stockDeLaCuenta);
 r.delete('/mercadolibre/cuentas/:id', requireAuth, requirePermission('integraciones','editar'), mlCtrl.disconnect);
@@ -692,12 +692,14 @@ r.get   ('/products/buscar-variantes',                    requireAuth, requireAn
 r.post  ('/products/scan/lote',                          requireAuth, requireAnyPermission(['stock','ventas'],'ver'), productCtrl.scanLote);
 r.get   ('/products/scan/:codigo',                        requireAuth, requirePermission('stock','ver'),    productCtrl.scanLookup);
 r.post  ('/products/scan/stock',                          requireAuth, requirePermission('stock','editar'), productCtrl.scanAdjustStock);
-// Fotos de producto cargadas en Stocker (el resumen, antes de /products/:id).
+// Fotos de producto cargadas en Stocker (el resumen, antes de /products/:id). Cargarlas pide Mercado Libre o la tienda propia:
+// sólo sirven para publicar, y cada una son unos 2 MB de la base. Borrar y ver quedan libres.
+const FOTOS_FEATURES = [FEATURES.ECOMMERCE, FEATURES.TIENDA_PROPIA];
 r.get   ('/products/fotos/resumen',                        requireAuth, requirePermission('stock','ver'),    fotoCtrl.resumen);
 r.get   ('/products/:id/fotos',                            requireAuth, requirePermission('stock','ver'),    fotoCtrl.listar);
-r.post  ('/products/:id/fotos',                            requireAuth, requirePermission('stock','editar'), subidaFotosLimiter, recibirFoto, fotoCtrl.subir);
-r.put   ('/products/:id/fotos/orden',                      requireAuth, requirePermission('stock','editar'), fotoCtrl.ordenar);
-r.patch ('/products/:id/fotos/:fotoId',                    requireAuth, requirePermission('stock','editar'), fotoCtrl.cambiar);
+r.post  ('/products/:id/fotos',                            requireAuth, requirePermission('stock','editar'), requireFeature(FOTOS_FEATURES), subidaFotosLimiter, recibirFoto, fotoCtrl.subir);
+r.put   ('/products/:id/fotos/orden',                      requireAuth, requirePermission('stock','editar'), requireFeature(FOTOS_FEATURES), fotoCtrl.ordenar);
+r.patch ('/products/:id/fotos/:fotoId',                    requireAuth, requirePermission('stock','editar'), requireFeature(FOTOS_FEATURES), fotoCtrl.cambiar);
 r.delete('/products/:id/fotos/:fotoId',                    requireAuth, requirePermission('stock','editar'), fotoCtrl.borrar);
 r.get   ('/products/:id',                                 requireAuth, requirePermission('stock','ver'),    productCtrl.getProduct);
 r.post  ('/products',                                     requireAuth, requirePermission('stock','editar'), productCtrl.createProduct);

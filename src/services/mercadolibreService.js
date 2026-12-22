@@ -30,7 +30,7 @@ const stockService = require('./stockService');
 const packService = require('./packService');
 const { variantesPublicables, cantidadesPublicables } = require('./stockPublicableService');
 const { signToken, verifyToken } = require('../utils/jwt');
-const { log } = require('../utils/logger');
+const { log, sinDatos } = require('../utils/logger');
 
 const ML_AUTH = 'https://auth.mercadolibre.com.ar';
 const ML_API  = 'https://api.mercadolibre.com';
@@ -186,13 +186,17 @@ function generarPkce() {
  * `intencion` dice para qué se autoriza: 'nueva' (sumar una cuenta) o el id de la cuenta que se reconecta.
  * Va firmada con el resto: el callback no puede decidir por su cuenta qué cuenta pisar.
  */
-function firmarState(businessId, verifier = null, intencion = 'nueva', mover = null) {
+function firmarState(businessId, verifier = null, intencion = 'nueva', mover = null, nonce = null) {
   const payload = { tipo: 'ml_oauth', businessId, i: intencion === 'nueva' ? 'nueva' : Number(intencion) };
   if (verifier) payload.v = verifier;
+  // Ata el state al navegador que lo pidió: el callback exige la cookie con el nonce (ver huellaDeNonce).
+  if (nonce) payload.n = huellaDeNonce(nonce);
   // `mover`: el vendedor que el usuario ya aceptó pasar desde otro negocio. Firmado, el callback no lo puede inventar.
   if (mover) payload.m = mover;
   return signToken(payload, { expiresIn: '10m' });
 }
+
+const huellaDeNonce = (nonce) => crypto.createHash('sha256').update(String(nonce || '')).digest('hex');
 
 function leerState(state) {
   try {
@@ -205,20 +209,20 @@ function leerState(state) {
     // Un state anterior a las cuentas múltiples no trae intención: es 'nueva'.
     const intencion = Number.isInteger(payload.i) && payload.i > 0 ? payload.i : 'nueva';
     const mover = typeof payload.m === 'string' && /^\d{1,30}$/.test(payload.m) ? payload.m : null;
-    return { businessId, verifier: payload.v || null, intencion, mover };
+    return { businessId, verifier: payload.v || null, intencion, mover, n: typeof payload.n === 'string' ? payload.n : null };
   } catch {
     return null; // firma inválida, vencido o manipulado
   }
 }
 
-function urlAutorizacion(businessId, { intencion = 'nueva', mover = null } = {}) {
+function urlAutorizacion(businessId, { intencion = 'nueva', mover = null, nonce = null } = {}) {
   const c = config();
   const pkce = usaPkce() ? generarPkce() : null;
   const params = new URLSearchParams({
     response_type: 'code',
     client_id:     c.clientId,
     redirect_uri:  c.redirectUri,
-    state:         firmarState(businessId, pkce?.verifier || null, intencion, mover),
+    state:         firmarState(businessId, pkce?.verifier || null, intencion, mover, nonce),
   });
   if (pkce) {
     params.set('code_challenge', pkce.challenge);
@@ -290,12 +294,11 @@ async function conectarConCodigo({ businessId, code, verifier = null, intencion 
         + 'Para sumar una cuenta distinta, usá "Agregar cuenta".',
       ), { status: 409 });
     }
-    const negocios = await Business.findAll({ where: { id: ajenas.map((f) => f.businessId) }, attributes: ['id', 'nombreNegocio'] });
+    const negocios = await Business.findAll({ where: { id: ajenas.map((f) => f.businessId) }, attributes: ['id'] });
     if (negocios.length && mover !== valores.mlUserId) {
-      const nombre = String(negocios[0].nombreNegocio || '');
+      // Sin pistas del otro negocio: la URL de vuelta queda en el historial y en los logs del proxy.
       throw Object.assign(new Error('Esa cuenta de Mercado Libre está conectada a otro negocio de Stocker.'), {
         status: 409, codigo: 'ML_EN_OTRO_NEGOCIO', mlUserId: valores.mlUserId, nickname: valores.nickname,
-        pista: nombre.length > 3 ? `${nombre.slice(0, 3)}…` : nombre,
       });
     }
     // El tope de este negocio se mira ANTES de sacarla del otro: si no entra, allá sigue conectada.
@@ -303,8 +306,9 @@ async function conectarConCodigo({ businessId, code, verifier = null, intencion 
       throw Object.assign(new Error(`Un negocio puede conectar hasta ${cuentas.MAX_CUENTAS_NEGOCIO} cuentas de Mercado Libre.`), { status: 409 });
     }
     // shortcut: desconectar allá y crear acá no son atómicos; si el create falla la cuenta queda libre y reintentar la conecta sin conflicto.
-    for (const f of ajenas) await cuentas.desconectar(f.businessId, f.id);
-    log.warn('mercadolibre', 'cuenta de ML pasada de negocio', { desde: ajenas.map((f) => f.businessId), hacia: businessId });
+    let pedidosAbiertos = 0;
+    for (const f of ajenas) pedidosAbiertos += (await cuentas.desconectar(f.businessId, f.id, { forzar: true })).pedidosAbiertos || 0;
+    log.warn('mercadolibre', 'cuenta de ML pasada de negocio', { desde: ajenas.map((f) => f.businessId), hacia: businessId, pedidosAbiertos });
   }
 
   if (intencion !== 'nueva') {
@@ -326,7 +330,8 @@ async function conectarConCodigo({ businessId, code, verifier = null, intencion 
   }
   try {
     const nueva = await MercadoLibreAccount.create({
-      ...valores, tipo: 'propia', prioridad: existentes.length ? Math.max(...existentes.map((c) => c.prioridad || 1)) + 1 : 1,
+      // Las cuentas que no son la primera entran con el stock apagado: hasta asignar productos en la matriz, el barrido pondría en 0 todo su catálogo.
+      ...valores, tipo: 'propia', syncActiva: existentes.length === 0, prioridad: existentes.length ? Math.max(...existentes.map((c) => c.prioridad || 1)) + 1 : 1,
     });
     // Contar y crear no es atómico: dos autorizaciones a la vez pueden pasar el tope. Sobrevive la de id más bajo y
     // las que quedan después de la quinta se deshacen (nunca se borran las dos).
@@ -1180,6 +1185,31 @@ async function coberturaMl(businessId, { cuentaId = null } = {}) {
   };
 }
 
+/** Los SKU (de los pedidos) que son de una variante activa del negocio y se publicarían en alguna cuenta. */
+async function skusDelNegocio(businessId, skus) {
+  const hay = new Set();
+  for (let i = 0; i < skus.length; i += 500) {
+    const filas = await ProductVariant.findAll({
+      where: { businessId, activo: true, sku: skus.slice(i, i + 500) }, attributes: ['sku'],
+      include: [{ model: Product, as: 'producto', required: true, attributes: [], where: { businessId, activo: true, ...NO_ES_FERIA } }],
+    });
+    for (const f of filas) hay.add(f.sku);
+  }
+  return hay;
+}
+
+/** ¿Alguno de estos SKU se publica en la cuenta o ya figura sincronizado con ella? Si no, no hay que ir a ML. */
+async function hayAlgoDeLaCuenta(cuenta, businessId, skus, variantes) {
+  const pedidos = new Set(skus);
+  if (variantes.some((v) => pedidos.has(v.sku))) return true;
+  const principal = await cuentas.esPrincipal(cuenta);
+  const filas = await ProductVariant.findAll({ where: { businessId, sku: skus }, attributes: ['sincronizadoCon'] });
+  return filas.some((f) => String(f.sincronizadoCon || '').split(',').some((m) => {
+    const marca = m.trim();
+    return marca === `mercadolibre:${cuenta.id}` || (principal && marca === 'mercadolibre');
+  }));
+}
+
 /**
  * Sincroniza el stock de Stocker hacia ML.
  * @param {number} businessId
@@ -1218,10 +1248,23 @@ async function sincronizarStock(businessId, { simular = false, skus = null, cuen
     );
   }
 
-  const { token, publicaciones, porSku, multiOrigen } = await destinosDeLaCuenta(cuenta, businessId);
-
   // Sólo los productos que van a esta cuenta; con un colchón de unidades que quedan para la principal.
   const variantes = await variantesPublicables(businessId, { cuenta });
+
+  /*
+   * Con SKU pedidos (la venta, la cola de avisos) que ni se publican en esta cuenta ni estuvieron nunca en ella, no hay
+   * nada que hacer acá: listar todo su catálogo para no escribir nada es gastar la cuota de ML (una venta recorría las
+   * cinco cuentas). Lo que quedara publicado y sin dueño lo toma el barrido de 15 minutos, que corre sin `skus`.
+   */
+  if (skus && !(await hayAlgoDeLaCuenta(cuenta, businessId, skus, variantes))) {
+    return {
+      simulado: simular, cuentaId: cuenta.id, lugares: locales.map((l) => ({ id: l.id, nombre: l.nombre, tipo: l.tipo })),
+      publicacionesEncontradas: 0, skusEnMl: 0, resultados: [], huerfanosMl: [], noAsignadosMl: [], avisos: [],
+      resumen: { actualizados: 0, pendientes: 0, sinCambios: 0, errores: 0, noSincronizables: 0, duplicadasACero: 0, duplicadasEnCero: 0, noAsignadosACero: 0 },
+    };
+  }
+
+  const { token, publicaciones, porSku, multiOrigen } = await destinosDeLaCuenta(cuenta, businessId);
   const cantidades = await cantidadesPublicables(businessId, locales, variantes, { colchon: await cuentas.colchonDe(cuenta), cuentaId: cuenta.id });
 
   const sincronizados = [];
@@ -1362,7 +1405,30 @@ async function sincronizarStock(businessId, { simular = false, skus = null, cuen
     resultados.push(e.fila);
   }
 
+  /*
+   * SKU del negocio publicados en esta cuenta que ya no le tocan (se los quitaron en la matriz, cambió la principal, la
+   * cuenta se sumó con un catálogo ya publicado). Nadie más los sincroniza: se ponen en 0 para que no sigan vendiendo
+   * con el último stock. No son "huérfanos": el SKU existe en Stocker.
+   */
+  const skusStocker = new Set(variantes.map((v) => v.sku));
+  const delNegocio = await skusDelNegocio(businessId, [...porSku.keys()].filter((s) => !skusStocker.has(s)));
+  const noAsignadosMl = [];
+  const clavesNoAsignadas = new Set();
+  for (const [sku, d0] of porSku) {
+    if (!delNegocio.has(sku) || (skus && !skus.includes(sku))) continue;
+    noAsignadosMl.push({ sku, mlItemId: d0.mlItemId, titulo: d0.titulo, permalink: d0.permalink || enlaceDe(d0.mlItemId) });
+    if (simular || cuenta.syncActiva === false) continue;
+    for (const o of [d0, ...(d0.otras || [])]) {
+      if (!o.editable || (multiOrigen && o.via === 'items') || Number(o.stockActual) === 0) continue;
+      const clave = `${o.mlItemId}:${o.mlVariationId || ''}`;
+      if (aCero.has(clave)) continue;
+      aCero.set(clave, { v: { id: null, sku }, destino: o, cantidad: 0, fila: null });
+      clavesNoAsignadas.add(clave);
+    }
+  }
+
   // Recién después, las duplicadas a cero: primero queda bien la asignada.
+  let noAsignadosEnCero = 0;
   if (!simular && aCero.size) {
     const puestas = await enParalelo(agruparEnvios([...aCero.values()]), CONCURRENCIA, async (grupo) => {
       const clave = (e) => `${e.destino.mlItemId}:${e.destino.mlVariationId || ''}`;
@@ -1383,14 +1449,17 @@ async function sincronizarStock(businessId, { simular = false, skus = null, cuen
         if (!hecho.ok) o.errorCero = hecho.detalle;
       }
     }
-    duplicadasEnCero = puestas.flat().filter((x) => x.ok).length;
+    duplicadasEnCero = puestas.flat().filter((x) => x.ok && !clavesNoAsignadas.has(x.clave)).length;
+    noAsignadosEnCero = puestas.flat().filter((x) => x.ok && clavesNoAsignadas.has(x.clave)).length;
   }
+  const avisos = noAsignadosEnCero
+    ? [`Puse en 0 ${noAsignadosEnCero} publicación(es) de productos que no van a esta cuenta: asignalos en la matriz si querés venderlos acá.`]
+    : [];
 
   // SKUs publicados en ML que no existen en Stocker: los reportamos para que
   // el usuario sepa qué quedó sin vincular.
-  const skusStocker = new Set(variantes.map((v) => v.sku));
   const huerfanosMl = [...porSku.entries()]
-    .filter(([sku]) => !skusStocker.has(sku))
+    .filter(([sku]) => !skusStocker.has(sku) && !delNegocio.has(sku))
     .map(([sku, d]) => ({ sku, mlItemId: d.mlItemId, titulo: d.titulo, permalink: d.permalink || enlaceDe(d.mlItemId) }));
 
   if (!simular) {
@@ -1411,14 +1480,17 @@ async function sincronizarStock(businessId, { simular = false, skus = null, cuen
     skusEnMl: porSku.size,
     resultados,
     huerfanosMl,
+    noAsignadosMl,
+    avisos,
     resumen: {
       actualizados: resultados.filter((r) => r.estado === 'actualizado').length,
       pendientes:   resultados.filter((r) => r.estado === 'pendiente').length,
       sinCambios:   resultados.filter((r) => r.estado === 'sin-cambios').length,
       errores:      resultados.filter((r) => r.estado === 'error').length,
       noSincronizables: resultados.filter((r) => r.estado === 'no-sincronizable').length,
-      duplicadasACero: aCero.size,
+      duplicadasACero: aCero.size - clavesNoAsignadas.size,
       duplicadasEnCero,
+      noAsignadosACero: noAsignadosEnCero,
     },
   };
 }
@@ -1486,39 +1558,60 @@ async function dejarEnCeroSkus(cuenta, skus, { nombrar = false } = {}) {
       if (!d.editable || (multiOrigen && d.via === 'items')) {
         avisos.push(`OJO: la publicación ${d.mlItemId} no se puede poner en cero desde Stocker. Pausala a mano: ${d.permalink || enlaceDe(d.mlItemId)}`);
       } else if (Number(d.stockActual) !== 0) {
+        // El stock de Full no se escribe: con Flex en 0, la publicación sigue vendiendo desde Full.
+        if (d.full && d.via === 'selling_address') avisos.push(`OJO: ${d.mlItemId} tiene stock en Full: quedó en 0 lo de Flex, pero sigue vendiendo desde Full. Pausala por estado en Publicaciones.`);
         aMandar.push({ v: { id: null, sku }, destino: d, cantidad: 0, fila: null });
       }
     }
   }
-  let enCero = 0;
-  for (const grupo of agruparEnvios(aMandar)) {
+  // De a varios y no de a uno: 500 variantes en serie a 300 ms pasan los 30 s del proxy.
+  const hechos = await enParalelo(agruparEnvios(aMandar), CONCURRENCIA, async (grupo) => {
     try {
       await enviarGrupo(token, grupo);
-      enCero += grupo.length;
+      return grupo.length;
     } catch (e) {
       avisos.push(`OJO: no se pudo poner en cero ${grupo.map((x) => x.destino.mlItemId).join(', ')} en Mercado Libre (${detalleDeError(e)}). Pausala a mano.`);
+      return 0;
     }
-  }
+  });
+  const enCero = hechos.reduce((t, n) => t + n, 0);
   if (enCero) avisos.push(`En Mercado Libre quedó en 0 (pausada): ${enCero} publicación(es)${nombrar ? ` de ${cuentas.nombreDe(cuenta)}` : ''}.`);
   return avisos;
 }
 
 /*
- * Pone en cero todas las publicaciones de un SKU que se dio de baja, en TODAS las cuentas del negocio.
+ * Pone en cero todas las publicaciones de uno o varios SKU que se dieron de baja, en TODAS las cuentas del negocio.
  * Devuelve los avisos para quien la eliminó (nada, si no estaba publicada).
  */
 async function dejarEnCero(businessId, sku) {
+  const skus = [].concat(sku);
   const todas = await cuentas.cuentasDelNegocio(businessId);
   const avisos = [];
   for (const cuenta of todas) {
     try {
-      avisos.push(...await dejarEnCeroSkus(cuenta, [sku], { nombrar: todas.length > 1 }));
+      avisos.push(...await dejarEnCeroSkus(cuenta, skus, { nombrar: todas.length > 1 }));
     } catch (e) {
       if (todas.length === 1) throw e; // con una sola cuenta, el error sale como siempre
       avisos.push(`OJO: no se pudo revisar la cuenta ${cuentas.nombreDe(cuenta)} de Mercado Libre (${String(e.message).slice(0, 120)}). Pausá a mano lo que tenga ese SKU.`);
     }
   }
   return avisos;
+}
+
+/*
+ * Pone al día todas las cuentas del negocio, de a una y sin que nadie espere (la ruta ya contestó). Es lo que sigue
+ * a un cambio de prioridad o de tipo: la cuenta que dejó de ser principal deja en 0 lo que ya no le toca y la nueva
+ * principal publica lo suyo. Devuelve la promesa para las pruebas.
+ */
+function sincronizarCuentasEnSegundoPlano(businessId) {
+  return (async () => {
+    for (const c of await cuentas.cuentasDelNegocio(businessId, { soloActivas: true })) {
+      if (c.syncActiva === false || !c.refreshToken) continue;
+      try { await sincronizarStock(businessId, { cuentaId: c.id }); } catch (e) {
+        log.warn('mercadolibre', 'no se pudo sincronizar tras cambiar el reparto de cuentas', { businessId, cuenta: c.id, error: sinDatos(e.message, 200) });
+      }
+    }
+  })().catch(() => {});
 }
 
 function marcarParaSync(businessId, sku) {
@@ -1535,8 +1628,10 @@ module.exports = {
   enlaceDe,
   estaConfigurado,
   marcarParaSync,
+  sincronizarCuentasEnSegundoPlano,
   urlAutorizacion,
   leerState,
+  huellaDeNonce,
   conectarConCodigo,
   tokenValido,
   listarPublicaciones,

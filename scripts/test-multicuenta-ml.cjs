@@ -315,8 +315,8 @@ const cantidadEn = (token, item) => escritasPor(token).filter((e) => e.item === 
     const eOtro = await falla(() => ml.conectarConCodigo({ businessId: negocio.id, code: 'cX', intencion: 'nueva' }));
     chk('el vendedor de otro negocio no se puede conectar acá', 409, eOtro?.status);
     chk('y la cuenta de X sigue siendo de X', X.id, (await MercadoLibreAccount.findByPk(cuentaX.id)).businessId);
-    chk('el rechazo trae el código, el nick y una pista que no es el nombre entero', ['ML_EN_OTRO_NEGOCIO', `NICK_${U.X}`, U.X, true],
-      [eOtro?.codigo, eOtro?.nickname, eOtro?.mlUserId, Boolean(eOtro?.pista) && eOtro.pista !== 'QA multicuenta' && 'QA multicuenta'.startsWith(eOtro.pista.replace('…', ''))]);
+    chk('el rechazo trae el código y el nick, y NADA del otro negocio (ni una pista de su nombre)', ['ML_EN_OTRO_NEGOCIO', `NICK_${U.X}`, U.X, undefined],
+      [eOtro?.codigo, eOtro?.nickname, eOtro?.mlUserId, eOtro?.pista]);
     const eOtroVend = await falla(() => ml.conectarConCodigo({ businessId: negocio.id, code: 'cX', intencion: 'nueva', mover: U.D }));
     chk('con mover de OTRO vendedor sigue rechazando', ['ML_EN_OTRO_NEGOCIO', X.id], [eOtroVend?.codigo, (await MercadoLibreAccount.findByPk(cuentaX.id)).businessId]);
     const ePase = await falla(() => ml.conectarConCodigo({ businessId: negocio.id, code: 'cX', intencion: A.id, mover: U.X }));
@@ -354,7 +354,7 @@ const cantidadEn = (token, item) => escritasPor(token).filter((e) => e.item === 
     // ── 12 ──────────────────────────────────────────────────────────
     tit('12. DESCONECTAR UNA CUENTA DEJA LAS OTRAS');
     const antesDes = (await cuentasMl.cuentasDelNegocio(negocio.id)).length;
-    await cuentasMl.desconectar(negocio.id, B.id);
+    await cuentasMl.desconectar(negocio.id, B.id, { forzar: true });
     chk('sólo se va esa cuenta', [antesDes - 1, 0], [(await cuentasMl.cuentasDelNegocio(negocio.id)).length, await MercadoLibreAccount.count({ where: { id: B.id } })]);
     chk('y sus asignaciones', 0, await ProductoCuentaMl.count({ where: { mlAccountId: B.id } }));
     chk('la principal sigue siendo A', A.id, (await cuentasMl.cuentaPrincipal(negocio.id)).id);
@@ -390,7 +390,7 @@ const cantidadEn = (token, item) => escritasPor(token).filter((e) => e.item === 
     tit('14. DESCONECTAR LA PRINCIPAL CON OTRAS CUENTAS NO LE PASA SUS LÍNEAS SIN CUENTA A LA NUEVA');
     const lNull = await MercadoLibreLink.create({ businessId: negocio.id, sku: 'QA-MC-NULL', mlItemId: 'MLA9910', mlAccountId: null });
     const gNull = await MercadoLibreGuia.create({ businessId: negocio.id, hash: 'qa-mc-nullhash', dominio: 'D', chartId: '1', mlAccountId: null });
-    await cuentasMl.desconectar(negocio.id, A.id);
+    await cuentasMl.desconectar(negocio.id, A.id, { forzar: true });
     chk('la nueva principal es otra cuenta propia', true, (await cuentasMl.cuentaPrincipal(negocio.id)).id !== A.id);
     chk('los vínculos y guías que eran de la principal se van con ella (no los hereda otro vendedor)', [0, 0],
       [await MercadoLibreLink.count({ where: { id: lNull.id } }), await MercadoLibreGuia.count({ where: { id: gNull.id } })]);

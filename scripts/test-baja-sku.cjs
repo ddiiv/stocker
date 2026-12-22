@@ -76,7 +76,7 @@ const tit = (t) => console.log(`\n\x1b[1m${t}\x1b[0m`);
     const skusOriginales = await variantesDe(primero.json.id);
     chk('con sus dos variantes', 2, skusOriginales.length);
 
-    chk('se da de baja', 204, (await pedir('DELETE', `/products/${primero.json.id}`)).status);
+    chk('se da de baja', 200, (await pedir('DELETE', `/products/${primero.json.id}`)).status);
     const dadoDeBaja = await Product.findByPk(primero.json.id);
     chk('queda inactivo y con el SKU liberado', [false, `${SKU}-BAJA${dadoDeBaja.id}`], [dadoDeBaja.activo, dadoDeBaja.sku]);
     chk('sus variantes también liberan el suyo', true,

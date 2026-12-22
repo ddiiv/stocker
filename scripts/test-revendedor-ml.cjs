@@ -518,8 +518,9 @@ const idsDe = (jornada) => (jornada?.paquetes || []).flatMap((p) => p.ventas.map
     const yo2 = (await emp2('GET', '/api/auth/me')).json;
     chk('/auth/me del revendedor: del negocio sólo el nombre (ni CUIT, ni teléfono, ni emisor)', [['id', 'nombreNegocio']], [Object.keys(yo2?.negocio || {}).sort()]);
     chk('/auth/me del empleado común sigue trayendo el CUIT', true, 'cuit' in ((await emp3('GET', '/api/auth/me')).json?.negocio || {}));
-    chk('la ficha de un producto asignado se lee; la de uno que no es de su cuenta, 409', [200, 409], [
-      (await emp2('GET', '/api/mercadolibre/publicar/ficha/QA-RV-1')).status, (await emp2('GET', '/api/mercadolibre/publicar/ficha/QA-RV-2')).status]);
+    chk('la ficha de un producto asignado se lee; la de uno que no es de su cuenta, 404 (igual que uno inexistente: no confirma qué SKU existen)', [200, 404, 404], [
+      (await emp2('GET', '/api/mercadolibre/publicar/ficha/QA-RV-1')).status, (await emp2('GET', '/api/mercadolibre/publicar/ficha/QA-RV-2')).status,
+      (await emp2('GET', '/api/mercadolibre/publicar/ficha/QA-RV-NO-EXISTE')).status]);
 
     // S-02/S-04: el revendedor no crea vínculos con POST /links (su camino validado es /admin/vinculo).
     await (await Employee.findByPk(a1.json.id)).update({ mlAccountIds: [R1.id] });
@@ -542,14 +543,16 @@ const idsDe = (jornada) => (jornada?.paquetes || []).flatMap((p) => p.ventas.map
       (await etq(dueno, [pR1.envioId], '&cuentaId=abc')).status, (await etq(dueno, [pR1.envioId], '&cuentaId=0')).status]);
     const Z = await mkCuenta(negocio.id, U.Z, { prioridad: 9 });
     const pZ = await pedido(Z, 'pendiente', null, [[P1.v, 1]]);
-    await cuentasMl.desconectar(negocio.id, Z.id);
+    await cuentasMl.desconectar(negocio.id, Z.id, { forzar: true });
     const eZ = await etq(dueno, [pZ.envioId]);
     chk('etiquetas de un envío de una cuenta que ya se desconectó: 409, no 500', [409, true], [eZ.status, /ya no está conectada/.test(eZ.json?.message || '')]);
 
     // S-01: desconectar la cuenta del revendedor sin editar antes al empleado.
     const A0 = await MercadoLibreAccount.findByPk(A.id);
     chk('antes de desconectar, el revendedor 1 ve su cuenta', [R1.id], nombresDe(await emp1('GET', '/api/mercadolibre/cuentas')));
-    chk('el dueño desconecta la cuenta del revendedor', 204, (await dueno('DELETE', `/api/mercadolibre/cuentas/${R1.id}`)).status);
+    chk('con pedidos sin despachar la desconexión se corta (409): su reserva no se puede perder de vista', 409, (await dueno('DELETE', `/api/mercadolibre/cuentas/${R1.id}`)).status);
+    await PedidoPlataforma.update({ estadoEnvio: 'despachado' }, { where: { mlAccountId: R1.id } });
+    chk('despachados sus pedidos, el dueño desconecta la cuenta del revendedor', 200, (await dueno('DELETE', `/api/mercadolibre/cuentas/${R1.id}`)).status);
     chk('su alcance queda en [] (nunca null: lo volvería un empleado común), y el del otro revendedor, intacto', ['[]', JSON.stringify([R2.id])], [
       (await Employee.findByPk(a1.json.id)).getDataValue('mlAccountIds'), (await Employee.findByPk(a2.json.id)).getDataValue('mlAccountIds')]);
     chk('GET /employees lo dice igual', [[], [R2.id]], [(await dueno('GET', '/api/employees')).json.find((e) => e.id === a1.json.id)?.mlAccountIds, (await dueno('GET', '/api/employees')).json.find((e) => e.id === a2.json.id)?.mlAccountIds]);

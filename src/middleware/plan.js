@@ -42,10 +42,11 @@ const exigirOperativa = async (req, res, next) => {
 
 /**
  * La función pedida tiene que estar incluida en el plan.
- * @param {string} clave  una de config/planes.js → FEATURES
+ * @param {string|string[]} clave  una de config/planes.js → FEATURES (o varias: alcanza con una)
  */
 const requireFeature = (clave) => async (req, res, next) => {
   try {
+    const claves = [].concat(clave);
     const { plan, soloLectura, estado } = await estadoDe(req.auth.businessId);
 
     // Sin pagar no se habilita nada, ni siquiera lo que el plan incluye.
@@ -56,7 +57,7 @@ const requireFeature = (clave) => async (req, res, next) => {
       });
     }
 
-    if (plan?.features?.[clave]) return next();
+    if (claves.some((c) => plan?.features?.[c])) return next();
 
     /*
      * Lo que el negocio ya venía usando no se le corta.
@@ -70,11 +71,11 @@ const requireFeature = (clave) => async (req, res, next) => {
     const negocio = await Business.findByPk(req.auth.businessId, {
       attributes: ['id', 'featuresHeredadas'],
     });
-    if (heredaFeature(negocio, clave)) return next();
+    if (claves.some((c) => heredaFeature(negocio, c))) return next();
 
     return res.status(402).json({
       motivo: 'plan',
-      feature: clave,
+      feature: claves[0],
       plan: plan?.codigo || null,
       message: `Esta función no está incluida en el ${plan?.nombre || 'plan actual'}.`,
     });

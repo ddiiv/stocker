@@ -324,10 +324,15 @@ async function procesarNotificacion({ topic, resource, userId }) {
    * De qué negocio es. Sale de la cuenta conectada, NUNCA de la notificación:
    * si el negocio viniera de afuera, cualquiera podría meterle pedidos a otro.
    */
-  const cuenta = await MercadoLibreAccount.findOne({
-    where: { mlUserId: String(userId) },
-  });
-  if (!cuenta) return { ignorado: 'no hay cuenta conectada para ese vendedor', tema };
+  // Más de una fila para el mismo vendedor sólo puede pasar con datos de antes de v4.40 (sin el índice único): la orden
+  // no entra a un negocio cualquiera, se ignora hasta que se resuelva a mano.
+  const cuentasDelVendedor = await MercadoLibreAccount.findAll({ where: { mlUserId: String(userId) }, order: [['id', 'ASC']], limit: 2 });
+  if (!cuentasDelVendedor.length) return { ignorado: 'no hay cuenta conectada para ese vendedor', tema };
+  if (cuentasDelVendedor.length > 1) {
+    log.warn('ml-pedidos', 'mlUserId repetido entre negocios: notificación ignorada', { cuentas: cuentasDelVendedor.map((c) => c.id) });
+    return { ignorado: 'vendedor repetido entre negocios', tema };
+  }
+  const [cuenta] = cuentasDelVendedor;
 
   if (tema === 'shipments') return actualizarEnvio(cuenta, id);
   if (tema === 'flex-handshakes') return manejarFlexHandshake(cuenta, id);

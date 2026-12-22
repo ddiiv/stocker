@@ -296,8 +296,8 @@ const cantidadEn = (token, item) => escritasPor(token).filter((e) => e.item === 
     await cuentasMl.asignarCuentas(P2.p.id, [B.id], { businessId: negocio.id });
     const vX = await ProductVariant.create({ productId: PX.id, businessId: X.id, sku: 'QA-MP-X-V1', variante1Nombre: 'N', variante1Valor: '1', stock: 0, stockMinimo: 0 });
     const om = await cuentasMl.pausarVariantes(A, [P2.v.id, vX.id, 999999999, P3.v.id], true);
-    chk('lo que no se publica en la cuenta, lo que es de otro negocio y lo que no existe van a omitidas con su motivo',
-      [[P3.v.id], [[P2.v.id, 'Ese producto no se publica en esta cuenta.'], [vX.id, 'La variante no existe en tu negocio.'], [999999999, 'La variante no existe en tu negocio.']]],
+    chk('lo que no se publica en la cuenta, lo que es de otro negocio y lo que no existe van a omitidas con un solo motivo (no delata qué ids existen)',
+      [[P3.v.id], [[P2.v.id, 'No se puede pausar en esta cuenta.'], [vX.id, 'No se puede pausar en esta cuenta.'], [999999999, 'No se puede pausar en esta cuenta.']]],
       [om.cambiadas, om.omitidas.map((o) => [o.variantId, o.motivo])]);
     chk('la variante de otro negocio no quedó marcada', null, (await ProductVariant.findByPk(vX.id)).pausadoEnMl);
     chk('variantIds vacío / no enteros / más de 500: 400', [400, 400, 400, 400], [

@@ -28,6 +28,8 @@
 const axios = require('axios');
 const { Op } = require('sequelize');
 const crypto = require('crypto');
+const net = require('net');
+const { log, sinDatos } = require('../utils/logger');
 const { Business, MercadoLibreLink, MercadoLibreGuia, MercadoLibreFoto, PackComponente, Product, ProductVariant } = require('../models');
 const stockService = require('./stockService');
 const ml = require('./mercadolibreService');
@@ -135,7 +137,7 @@ function validarParametros(entrada) {
   } else {
     try {
       const u = new URL(String(p.tiendaUrl || ''));
-      if (u.protocol !== 'https:') throw new Error('x');
+      if (u.protocol !== 'https:' || hostInterno(u.hostname)) throw new Error('x');
       p.tiendaUrl = u.origin;
     } catch { throw error400('La dirección de la tienda tiene que ser una URL https, como https://apiisu.up.railway.app.'); }
   }
@@ -297,17 +299,46 @@ function recortarFotos(urls, autos, max) {
   return [...urls.slice(0, max - quedan), ...urls.slice(urls.length - quedan)];
 }
 
+/*
+ * ¿El host de la tienda es de la red interna (loopback, privada, link-local, *.internal, un nombre sin punto)? La
+ * dirección la escribe el usuario y el servidor la lee: sin esto, "https://postgres.railway.internal:5432" o
+ * "https://169.254.169.254" servían para escanear la red de Railway con el error de conexión como respuesta.
+ * shortcut: sólo mira el texto del host; un DNS público que apunte a una IP interna (rebinding) no se detecta.
+ * Resolver con dns.lookup al leer, si algún día hace falta cerrarlo.
+ */
+function hostInterno(hostname) {
+  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.internal') || h.endsWith('.local') || !h.includes('.') && !h.includes(':')) return true;
+  // Una IPv4 dentro de una IPv6: la URL la normaliza a hexadecimal (::ffff:7f00:1), así que se vuelve a leer como 127.0.0.1.
+  const mapeada = h.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+  const hex = h.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  const v4 = mapeada ? mapeada[1] : (hex ? [parseInt(hex[1], 16) >> 8, parseInt(hex[1], 16) & 255, parseInt(hex[2], 16) >> 8, parseInt(hex[2], 16) & 255].join('.') : h);
+  if (net.isIP(v4) === 4) {
+    const [a, b] = v4.split('.').map(Number);
+    return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254)
+      || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || a >= 224;
+  }
+  if (net.isIP(h) === 6) return h === '::' || h === '::1' || /^f[cd]/.test(h) || /^fe[89ab]/.test(h);
+  return false;
+}
+
 /** Lee todo el catálogo de la tienda (pública, sin clave) y arma el índice por SKU. */
 function indiceDeFotos(tienda, fotosUrl, { http = axios, esperar = dormir } = {}) {
   const clave = `fotos:${tienda}:${fotosUrl}`;
   return conCache(clave, TTL_FOTOS_MS, async () => {
+    // También al leer: la dirección guardada puede ser anterior a esta validación.
+    let interno = true;
+    try { interno = hostInterno(new URL(tienda).hostname); } catch { /* URL ilegible */ }
+    if (interno) throw Object.assign(new Error('La dirección de la tienda no es válida: tiene que ser una URL https pública.'), { status: 400 });
     // La API de la tienda limita los pedidos por IP (300 por minuto): ante un 429 se espera lo que ella pide.
     const get = (ruta) => con429(() => http.get(`${tienda}${ruta}`, { timeout: TIMEOUT_TIENDA_MS }), { intentos: 6, esperar }).then((r) => r.data);
     let lista;
     try {
       lista = await get('/v1/productos-slugs');
     } catch (e) {
-      throw Object.assign(new Error(`No se pudo leer la tienda (${tienda}): ${e.message}`), { status: 502 });
+      // Sin el texto del error: con una dirección interna delataba qué puertos y hosts responden.
+      log.warn('ml-publicar', 'no se pudo leer la tienda', { error: sinDatos(e.message, 120) });
+      throw Object.assign(new Error(`No se pudo leer la tienda (${tienda}).`), { status: 502 });
     }
     const porSku = new Map();
     const guiasPorSku = new Map(); // SKU → la guía de talles de isu del producto (o null)
@@ -1091,6 +1122,8 @@ async function exigirProductosDeLaCuenta(cuenta, skusAgrupadores) {
   const va = await cuentasMl.productosDeLaCuenta(cuenta);
   const fuera = [...new Set(filas.filter((p) => !va(p.id)).map((p) => p.skuAgrupador))];
   if (fuera.length) {
+    // Con una cuenta de revendedor, "no asignado" y "no existe" se contestan igual: el 409 le confirmaría qué SKU del dueño existen.
+    if (cuenta.tipo === 'revendedor') throw Object.assign(new Error('Producto no encontrado.'), { status: 404 });
     throw Object.assign(new Error(
       `Estos productos no están asignados a la cuenta ${cuentasMl.nombreDe(cuenta)} de Mercado Libre: ${fuera.join(', ')}. Asignalos desde el producto (Cuentas que lo publican).`,
     ), { status: 409, detalles: { codigo: 'PRODUCTO_SIN_CUENTA', productos: fuera } });
@@ -1309,9 +1342,14 @@ async function publicar(businessId, pedido, { onProgreso = () => {}, http, cuent
   const { vista, modeloDe, headers, publicados, cuenta: cuentaMl } = await prepararVista(businessId, pedido, { fresco: true, http, crearGuias: true, cuentaId });
   const skus = Array.isArray(pedido.skus) && pedido.skus.length ? pedido.skus.map(String) : null;
   const items = itemsDe(vista, modeloDe, skus);
-  const alCrear = ({ sku, itemId, titulo, descuentoPct, descuentoHasta }) => ml.guardarVinculo(
-    cuentaMl, sku, { mlItemId: String(itemId), mlVariationId: null, titulo: titulo || null, descuentoPct, descuentoHasta },
-  );
+  const alCrear = async ({ sku, itemId, titulo, descuentoPct, descuentoHasta }) => {
+    const r = await ml.guardarVinculo(
+      cuentaMl, sku, { mlItemId: String(itemId), mlVariationId: null, titulo: titulo || null, descuentoPct, descuentoHasta },
+    );
+    // El ítem salió con la cantidad leída al preparar: lo que se vendió o pausó mientras tanto lo corrige la próxima sincronización.
+    ml.marcarParaSync(cuentaMl.businessId, sku);
+    return r;
+  };
   const { porSku } = await publicarItems({ items, publicados, headers, onProgreso, alCrear });
   cache.delete(`publicados:${cuentaMl.id}`);
   for (const prod of vista) {

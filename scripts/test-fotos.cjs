@@ -194,10 +194,16 @@ const tit = (t) => console.log(`\n\x1b[1m${t}\x1b[0m`);
     chk('un GIF es 400: formato no admitido', [400, 'FOTO_INVALIDA', 'Formato no admitido: subí JPG, PNG o WebP.'], [...mala(await subir(A, pA.id, gif, { tipo: 'general' }, 'x.gif')), (await subir(A, pA.id, gif, { tipo: 'general' }, 'x.gif')).json?.message]);
     const cortada = jpeg800.subarray(0, Math.floor(jpeg800.length * 0.6));
     chk('un JPG cortado a la mitad (pasa metadata, falla al decodificar) es 400 FOTO_INVALIDA y no 500', [400, 'FOTO_INVALIDA'], mala(await subir(A, pA.id, cortada, { tipo: 'general' }, 'cortada.jpg')));
-    const siete = await Promise.allSettled([1, 2, 3, 4, 5, 6].map(() => fotoSvc.procesar(jpeg800)));
+    // Seis negocios distintos: el tope es de la cola entera. Con uno solo ver más abajo (tope por negocio).
+    const siete = await Promise.allSettled([1, 2, 3, 4, 5, 6].map((n) => fotoSvc.procesar(jpeg800, 9000 + n)));
     chk('la cola de procesado tiene tope: 4 entran (1 procesando y 3 esperando) y 2 son 503 FOTOS_OCUPADO', [4, 2, ['FOTOS_OCUPADO', 'FOTOS_OCUPADO']],
       [siete.filter((r) => r.status === 'fulfilled').length, siete.filter((r) => r.status === 'rejected').length, siete.filter((r) => r.status === 'rejected').map((r) => r.reason.detalles?.codigo)]);
-    chk('y la cola se vacía: una subida después anda', 4, (await fotoSvc.procesar(jpeg800)).datos.length);
+    chk('y la cola se vacía: una subida después anda', 4, (await fotoSvc.procesar(jpeg800, 9001)).datos.length);
+    // Un negocio no puede llenar la cola de todos: 2 por negocio, y otro negocio sigue entrando.
+    const tres = await Promise.allSettled([fotoSvc.procesar(jpeg800, 9100), fotoSvc.procesar(jpeg800, 9100), fotoSvc.procesar(jpeg800, 9100), fotoSvc.procesar(jpeg800, 9101)]);
+    chk('tope por negocio: del mismo negocio entran 2 y la tercera es 503; otro negocio entra igual',
+      ['fulfilled', 'fulfilled', 'rejected', 'fulfilled'], tres.map((r) => r.status));
+    chk('y la cola del negocio se libera', 4, (await fotoSvc.procesar(jpeg800, 9100)).datos.length);
     chk('de 100 × 100 es 400: muy chica', [400, 'FOTO_INVALIDA'], mala(await subir(A, pA.id, chica, { tipo: 'general' })));
     chk('de 4000 × 600 es 400: proporción rara', [400, 'FOTO_INVALIDA'], mala(await subir(A, pA.id, apaisada, { tipo: 'general' })));
     chk('de 11 MB es 413 FOTO_PESADA', [413, 'FOTO_PESADA'], mala(await subir(A, pA.id, enorme, { tipo: 'general' })));
@@ -232,8 +238,10 @@ const tit = (t) => console.log(`\n\x1b[1m${t}\x1b[0m`);
     await subir(A, pSinColor.id, jpeg800, { tipo: 'general' });
     const carrera = await Promise.all([1, 2, 3, 4, 5, 6].map(() => subir(A, pSinColor.id, jpeg800, { tipo: 'general' })));
     // Quedan 3 lugares: entran 3; de las otras 3, las que pasan la cola son 409 (tope) y las que no, 503 (cola llena).
-    chk('seis subidas a la par sobre un producto con 2 de 5: entran 3, las otras 3 son 409 o 503; no se pasa el tope',
-      [5, 3, 3], [await ProductFoto.count({ where: { productId: pSinColor.id } }), carrera.filter((r) => r.status === 201).length, carrera.filter((r) => [409, 503].includes(r.status)).length]);
+    // Un negocio tiene 2 lugares en la cola: entran al menos 2 (las demás son 409 por el tope o 503 por la cola) y nunca se pasa de 5.
+    const entran = carrera.filter((r) => r.status === 201).length;
+    chk('seis subidas a la par sobre un producto con 2 de 5: entran 2 o más, el resto es 409 o 503; no se pasa el tope',
+      [true, 6], [entran >= 2 && entran <= 3 && await ProductFoto.count({ where: { productId: pSinColor.id } }) === 2 + entran, entran + carrera.filter((r) => [409, 503].includes(r.status)).length]);
     const archivosHuerfanos = fs.readdirSync(path.join(DIR, 's'), { recursive: true }).filter((n) => n.endsWith('.jpg')).length;
     chk('las subidas rechazadas por la carrera no dejaron archivos sueltos (un .jpg por fila)', await ProductFoto.count({ where: { businessId: [negA.id, negB.id] } }), archivosHuerfanos);
 

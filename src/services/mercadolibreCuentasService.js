@@ -14,7 +14,7 @@ const {
   db, Employee, MercadoLibreAccount, MercadoLibreLink, MercadoLibreGuia, MercadoLibreMensaje, MercadoLibreReclamo,
   PedidoPlataforma, ProductoCuentaMl, Product, ProductVariant,
 } = require('../models');
-const { log } = require('../utils/logger');
+const { log, sinDatos } = require('../utils/logger');
 const { NO_ES_FERIA } = require('../utils/feria');
 
 // Decididos por el dueño (2026-12-16). Son constantes y no un plan: si cambian, se cambian acá.
@@ -23,6 +23,8 @@ const MAX_CUENTAS_PRODUCTO = 3;
 
 const ORDEN = [['prioridad', 'ASC'], ['id', 'ASC']];
 const error = (status, mensaje) => Object.assign(new Error(mensaje), { status });
+// Un id: un entero positivo, o un texto de sólo dígitos. Number() deja pasar true, [1], '0x2', '1e0' y ' 2'.
+const idDe = (v) => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : (typeof v === 'string' && /^\d{1,9}$/.test(v) ? Number(v) : 0));
 
 /*
  * El alcance de quien pide: null = todas las cuentas del negocio; una lista = un revendedor, que sólo ve y opera
@@ -47,6 +49,13 @@ function cuentasDelNegocio(businessId, { soloActivas = false, alcance = null } =
   return MercadoLibreAccount.findAll({ where, order: ORDEN });
 }
 
+/*
+ * Lo que es del dueño y no del revendedor en las respuestas compartidas (nombres del personal y de los locales, el
+ * margen de seguridad de cada variante). Con alcance se sacan; sin alcance la respuesta pasa tal cual.
+ */
+const CLAVES_DEL_DUENO = new Set(['lugares', 'lugar', 'margenMl', 'despachadoPor', 'local']);
+const paraElAlcance = (auth, datos) => (alcanceDe(auth) ? JSON.parse(JSON.stringify(datos), (k, v) => (CLAVES_DEL_DUENO.has(k) ? undefined : v)) : datos);
+
 /** Las cuentas que puede ver quien hace el pedido. */
 const cuentasDelAlcance = (req) => cuentasDelNegocio(req.auth.businessId, { alcance: alcanceDe(req.auth) });
 
@@ -55,8 +64,8 @@ const cuentasDelAlcance = (req) => cuentasDelNegocio(req.auth.businessId, { alca
  * lo es (la prioridad es del dueño): si no, un revendedor con prioridad 1 dejaba sin sincronizar lo que no está
  * asignado a nadie. Null si no hay ninguna cuenta propia.
  */
-function cuentaPrincipal(businessId) {
-  return MercadoLibreAccount.findOne({ where: { businessId, tipo: { [Op.ne]: 'revendedor' } }, order: ORDEN });
+function cuentaPrincipal(businessId, { transaction } = {}) {
+  return MercadoLibreAccount.findOne({ where: { businessId, tipo: { [Op.ne]: 'revendedor' } }, order: ORDEN, transaction });
 }
 
 /*
@@ -144,7 +153,8 @@ async function productosDeLaCuenta(cuenta) {
 async function cuentasEfectivas(businessId, productId, { transaction } = {}) {
   const filas = await ProductoCuentaMl.findAll({ where: { businessId, productId }, attributes: ['mlAccountId'], transaction });
   if (filas.length) return filas.map((f) => f.mlAccountId);
-  const principal = await cuentaPrincipal(businessId);
+  // Con la misma transacción: pedir otra conexión mientras se tiene el bloqueo del producto agota el pool.
+  const principal = await cuentaPrincipal(businessId, { transaction });
   return principal ? [principal.id] : [];
 }
 
@@ -170,27 +180,30 @@ async function cuentasDelProducto(businessId, productId) {
 const conBloqueo = (t) => (db.getDialect() === 'mssql' ? { tableHint: TableHints.UPDLOCK } : { lock: t.LOCK.UPDATE });
 
 /*
- * Deja las marcas de pausa de UNA cuenta en unas variantes: 'mercadolibre:<id>' separadas por coma, en
- * `pausadoEnMl`. Lee con bloqueo y reescribe por grupos de igual valor (pocas consultas aunque sean cientos).
- * Sólo toca esa columna: no pisa `sincronizadoCon`, que escribe la sincronización por su lado.
+ * Deja una marca de UNA cuenta ('mercadolibre:<id>', separadas por coma) en una columna de unas variantes:
+ * `pausadoEnMl` (la pausa) o `sincronizadoCon` (dónde está publicada). Lee con bloqueo y reescribe por grupos de
+ * igual valor (pocas consultas aunque sean cientos). Sólo toca esa columna. Con `desnuda`, saca también el
+ * 'mercadolibre' a secas (lo anterior a las cuentas múltiples, que era de la principal).
  */
-async function escribirPausa(variantIds, cuentaId, pausar, { transaction }) {
-  if (!variantIds.length) return;
+async function escribirMarca(campo, variantIds, cuentaId, poner, { transaction, desnuda = false }) {
   const mia = `mercadolibre:${cuentaId}`;
-  const filas = await ProductVariant.findAll({
-    where: { id: variantIds }, attributes: ['id', 'pausadoEnMl'], order: [['id', 'ASC']], transaction, ...conBloqueo(transaction),
-  });
-  const grupos = new Map();
-  for (const f of filas) {
-    const marcas = new Set(String(f.pausadoEnMl || '').split(',').map((x) => x.trim()).filter(Boolean));
-    if (pausar) marcas.add(mia); else marcas.delete(mia);
-    const valor = [...marcas].join(',') || null;
-    if (valor === (f.pausadoEnMl || null)) continue;
-    if (!grupos.has(valor)) grupos.set(valor, []);
-    grupos.get(valor).push(f.id);
+  for (let i = 0; i < variantIds.length; i += 1000) {
+    const filas = await ProductVariant.findAll({
+      where: { id: variantIds.slice(i, i + 1000) }, attributes: ['id', campo], order: [['id', 'ASC']], transaction, ...conBloqueo(transaction),
+    });
+    const grupos = new Map();
+    for (const f of filas) {
+      const marcas = new Set(String(f[campo] || '').split(',').map((x) => x.trim()).filter(Boolean));
+      if (poner) marcas.add(mia); else { marcas.delete(mia); if (desnuda) marcas.delete('mercadolibre'); }
+      const valor = [...marcas].join(',') || null;
+      if (valor === (f[campo] || null)) continue;
+      if (!grupos.has(valor)) grupos.set(valor, []);
+      grupos.get(valor).push(f.id);
+    }
+    for (const [valor, lista] of grupos) await ProductVariant.update({ [campo]: valor }, { where: { id: lista }, transaction });
   }
-  for (const [valor, lista] of grupos) await ProductVariant.update({ pausadoEnMl: valor }, { where: { id: lista }, transaction });
 }
+const escribirPausa = (variantIds, cuentaId, pausar, opciones) => escribirMarca('pausadoEnMl', variantIds, cuentaId, pausar, opciones);
 
 /*
  * Fija las cuentas de un producto. ÚNICO camino para escribir la asignación (la pantalla, la importación y la
@@ -208,9 +221,8 @@ async function escribirPausa(variantIds, cuentaId, pausar, { transaction }) {
  */
 async function asignarCuentas(productId, ids, { businessId = null, ponerEnCero = true } = {}) {
   if (!Array.isArray(ids)) throw error(400, 'Mandá la lista de cuentas.');
-  // Sólo números o textos: Number([1]) daría 1 y dejaría pasar {cuentaIds: [[1]]}.
-  const pedidas = [...new Set(ids.map((x) => (typeof x === 'number' || typeof x === 'string' ? Number(x) : NaN)))];
-  if (pedidas.some((n) => !Number.isInteger(n) || n <= 0)) throw error(400, 'Hay un id de cuenta que no es válido.');
+  const pedidas = [...new Set(ids.map(idDe))];
+  if (pedidas.some((n) => !n)) throw error(400, 'Hay un id de cuenta que no es válido.');
   if (pedidas.length > MAX_CUENTAS_PRODUCTO) {
     throw error(409, `Un producto se publica en hasta ${MAX_CUENTAS_PRODUCTO} cuentas de Mercado Libre: elegiste ${pedidas.length}.`);
   }
@@ -238,7 +250,12 @@ async function asignarCuentas(productId, ids, { businessId = null, ponerEnCero =
     if (quitadas.length || despues.some((id) => !antes.includes(id))) {
       const variantes = await ProductVariant.findAll({ where: { productId: producto.id }, attributes: ['id', 'sku', 'activo'], transaction: t });
       skus = variantes.filter((v) => v.activo && v.sku).map((v) => v.sku);
-      for (const id of quitadas) await escribirPausa(variantes.map((v) => v.id), id, false, { transaction: t });
+      const principal = await cuentaPrincipal(negocio, { transaction: t });
+      for (const id of quitadas) {
+        await escribirPausa(variantes.map((v) => v.id), id, false, { transaction: t });
+        // Ya no se publica ahí: no puede seguir figurando como sincronizada (chip falso, y las marcas viejas desbordan la columna).
+        await escribirMarca('sincronizadoCon', variantes.map((v) => v.id), id, false, { transaction: t, desnuda: principal?.id === id });
+      }
     }
     await t.commit();
   } catch (e) {
@@ -324,8 +341,8 @@ async function asignarEnTanda(businessId, cambios) {
   const quitados = new Map(); // cuentaId → SKU que dejó de publicar
   const vistos = new Set();
   for (const c of cambios) {
-    const productId = Number(c?.productId);
-    if (!Number.isInteger(productId) || productId <= 0) { resultados.push({ productId: c?.productId ?? null, ok: false, status: 400, error: 'Falta el producto.' }); continue; }
+    const productId = idDe(c?.productId);
+    if (!productId) { resultados.push({ productId: c?.productId ?? null, ok: false, status: 400, error: 'Falta el producto.' }); continue; }
     // Dos cambios del mismo producto en una tanda: valdría el último y la cuenta quitada del primero se pondría en 0 de más.
     if (vistos.has(productId)) { resultados.push({ productId, ok: false, status: 400, error: 'El producto viene repetido en la tanda.' }); continue; }
     vistos.add(productId);
@@ -334,7 +351,7 @@ async function asignarEnTanda(businessId, cambios) {
       for (const id of r.quitadas) quitados.set(id, new Set([...(quitados.get(id) || []), ...r.skus]));
       resultados.push({ productId, ok: true, efectivas: r.efectivas, asignadas: r.asignadas });
     } catch (e) {
-      if (!e.status) log.warn('ml-cuentas', 'falló un producto en la asignación en tanda', { productId, error: String(e.message).slice(0, 200) });
+      if (!e.status) log.warn('ml-cuentas', 'falló un producto en la asignación en tanda', { productId, error: sinDatos(e.message, 200) });
       resultados.push({ productId, ok: false, status: e.status || 500, error: e.status ? e.message : 'No se pudo guardar este producto.' });
     }
   }
@@ -373,11 +390,11 @@ async function pausarVariantes(cuenta, variantIds, pausar) {
     include: [{ model: Product, as: 'producto', required: true, attributes: ['id'], where: { businessId: cuenta.businessId, activo: true, ...NO_ES_FERIA } }],
   });
   const seDePublica = await productosDeLaCuenta(cuenta);
-  const buenas = encontradas.filter((v) => seDePublica(v.producto.id));
+  // Reanudar vale aunque el producto ya no se publique acá (lo reasignaron): si no, la marca quedaba para siempre.
+  const buenas = encontradas.filter((v) => !pausar || seDePublica(v.producto.id));
   const buenasIds = new Set(buenas.map((v) => v.id));
-  const hay = new Set(encontradas.map((v) => v.id));
-  const omitidas = ids.filter((id) => !buenasIds.has(id))
-    .map((variantId) => ({ variantId, motivo: hay.has(variantId) ? 'Ese producto no se publica en esta cuenta.' : 'La variante no existe en tu negocio.' }));
+  // Un solo motivo: dos distintos le dirían a un revendedor qué ids de variante existen en el negocio.
+  const omitidas = ids.filter((id) => !buenasIds.has(id)).map((variantId) => ({ variantId, motivo: 'No se puede pausar en esta cuenta.' }));
 
   await db.transaction((transaction) => escribirPausa(buenas.map((v) => v.id), cuenta.id, pausar, { transaction }));
 
@@ -388,9 +405,12 @@ async function pausarVariantes(cuenta, variantIds, pausar) {
     try {
       if (skus.length) avisos.push(...await ml.dejarEnCeroSkus(cuenta, skus));
     } catch (e) {
-      avisos.push(`OJO: no se pudo poner en 0 en Mercado Libre (${String(e.message).slice(0, 120)}). Quedó pausada en Stocker: la próxima sincronización la deja en 0.`);
-      log.warn('ml-cuentas', 'no se pudo poner en cero al pausar', { cuenta: cuenta.id, error: String(e.message).slice(0, 200) });
+      avisos.push(`OJO: no se pudo poner en 0 en Mercado Libre (${sinDatos(e.message, 120)}). Quedó pausada en Stocker: la próxima sincronización la deja en 0.`);
+      log.warn('ml-cuentas', 'no se pudo poner en cero al pausar', { cuenta: cuenta.id, error: sinDatos(e.message, 200) });
     }
+    // Una sincronización que ya leyó "no pausada" (o un Reanudar que llegó en el medio) puede pisar el 0: la que se
+    // encola corre después y lee la marca de ahora.
+    for (const sku of skus) ml.marcarParaSync(cuenta.businessId, sku);
   } else if (skus.length) {
     for (const sku of skus) ml.marcarParaSync(cuenta.businessId, sku);
     avisos.push('Se repone el stock en la próxima sincronización. Si la habías pausado vos en Mercado Libre, usá Reactivar.');
@@ -411,15 +431,53 @@ const CON_CUENTA = [MercadoLibreLink, MercadoLibreGuia, MercadoLibreMensaje, Mer
  * otras, los vínculos y las guías de ésta se borran (apuntan a publicaciones de ese vendedor, que a las demás
  * no les sirven) y el historial queda como estaba.
  */
-async function desconectar(businessId, cuentaId) {
+async function desconectar(businessId, cuentaId, { forzar = false } = {}) {
   const cuenta = await cuentaDe(businessId, cuentaId);
   if (!cuenta) return { desconectadas: 0 };
   const quedan = (await cuentasDelNegocio(businessId)).filter((c) => c.id !== cuenta.id).length;
   // Con filas NULL (de antes de las cuentas múltiples), la principal que se va se lleva también las suyas: si no,
   // la que pase a ser principal heredaría vínculos y guías de otro vendedor.
   const deEsta = await filtroDeCuenta(cuenta);
+  /*
+   * Si quedan otras cuentas, los pedidos de ésta pierden a su dueña: ninguna otra los reconcilia, así que no se
+   * cancelan ni se despachan solos y su reserva queda apartada para siempre. Por eso se corta (409) hasta que se
+   * despachen o cancelen; el pase a otro negocio (`forzar`) sigue y lo cuenta para el registro.
+   */
+  const pedidosAbiertos = quedan
+    ? await PedidoPlataforma.count({
+      where: {
+        businessId, plataforma: 'mercadolibre', mlAccountId: cuenta.id, estado: { [Op.in]: ['pendiente', 'aceptado', 'parcial'] },
+        // Mismo criterio que reconciliar: no cuentan los entregados/cancelados, los de Full ni los de más de 30 días.
+        createdAt: { [Op.gte]: new Date(Date.now() - 30 * 86400000) },
+        [Op.and]: [
+          { [Op.or]: [{ estadoEnvio: null }, { estadoEnvio: { [Op.ne]: 'despachado' } }] },
+          { [Op.or]: [{ estadoEnvioMl: null }, { estadoEnvioMl: { [Op.notIn]: ['delivered', 'not_delivered', 'cancelled'] } }] },
+          { [Op.or]: [{ envioTipo: null }, { envioTipo: { [Op.ne]: 'full' } }] },
+        ],
+      },
+    })
+    : 0;
+  if (pedidosAbiertos && !forzar) {
+    throw error(409, `La cuenta tiene ${pedidosAbiertos} pedido(s) sin despachar: despachalos o cancelalos antes de desconectarla.`);
+  }
+  // Los productos que sólo iban a esta cuenta vuelven a "sin asignación", que es la principal.
+  const propios = await ProductoCuentaMl.findAll({ where: { businessId, mlAccountId: cuenta.id }, attributes: ['productId'] });
+  const otros = propios.length
+    ? new Set((await ProductoCuentaMl.findAll({ where: { businessId, productId: propios.map((f) => f.productId), mlAccountId: { [Op.ne]: cuenta.id } }, attributes: ['productId'] })).map((f) => f.productId))
+    : new Set();
+  const alPrincipal = quedan ? propios.filter((f) => !otros.has(f.productId)).length : 0;
+  const principal = await esPrincipal(cuenta);
   await db.transaction(async (transaction) => {
     await ProductoCuentaMl.destroy({ where: { businessId, mlAccountId: cuenta.id }, transaction });
+    /*
+     * Las marcas de esta cuenta salen de las variantes: si no, quedaban chips de una cuenta que ya no existe, el
+     * texto crecía hasta desbordar la columna y, al reconectar el mismo vendedor (con otro id), la pausa vieja no valía.
+     */
+    for (const campo of ['sincronizadoCon', 'pausadoEnMl']) {
+      const patron = campo === 'sincronizadoCon' && principal ? '%mercadolibre%' : `%mercadolibre:${cuenta.id}%`;
+      const ids = (await ProductVariant.findAll({ where: { businessId, [campo]: { [Op.like]: patron } }, attributes: ['id'], transaction })).map((v) => v.id);
+      await escribirMarca(campo, ids, cuenta.id, false, { transaction, desnuda: campo === 'sincronizadoCon' && principal });
+    }
     /*
      * La cuenta no puede quedar en el alcance de ningún revendedor: con la lista colgada, las rutas sin `cuentaId`
      * caían en la principal del dueño. Se deja [] y nunca null: null lo volvería un empleado común con todo lo que
@@ -439,12 +497,12 @@ async function desconectar(businessId, cuentaId) {
     }
     await MercadoLibreAccount.destroy({ where: { id: cuenta.id, businessId }, transaction });
   });
-  return { desconectadas: 1 };
+  return { desconectadas: 1, pedidosAbiertos, alPrincipal };
 }
 
 module.exports = {
   MAX_CUENTAS_NEGOCIO, MAX_CUENTAS_PRODUCTO,
-  alcanceDe, filtroDeAlcance, cuentasDelAlcance,
+  alcanceDe, filtroDeAlcance, cuentasDelAlcance, paraElAlcance,
   cuentasDelNegocio, cuentaPrincipal, cuentaDe, cuentaDePedido, esPrincipal, filtroDeCuenta, nombreDe, configDe, colchonDe,
   productosDeLaCuenta, cuentasEfectivas, cuentasDelProducto, asignarCuentas, productosPorCuenta, asignarEnTanda, pausarVariantes, desconectar,
 };

@@ -91,25 +91,25 @@ async function alcanceDeEmpleado(body, businessId, actual = null) {
 async function stockDeLaCuenta(cuenta, { buscar = '', pagina = 1, porPagina = 100 } = {}) {
   const locales = await stockService.localesQueAbastecenOnline(cuenta.businessId);
   const variantes = await variantesPublicables(cuenta.businessId, { soloActivas: true, cuenta });
-  const cantidades = locales.length
-    ? await cantidadesPublicables(cuenta.businessId, locales, variantes, { colchon: await cuentasMl.colchonDe(cuenta), cuentaId: cuenta.id })
-    : new Map();
   const q = String(buscar || '').trim().toLowerCase();
-  const filas = variantes
-    .map((v) => {
-      const { color, talle } = ejesDe(v);
-      return {
-        sku: v.sku, producto: v.producto.titulo, skuAgrupador: v.producto.skuAgrupador, color, talle,
-        disponible: cantidades.get(v.id)?.cantidad || 0,
-        variantId: v.id, pausada: Boolean(cantidades.get(v.id)?.pausada),
-        precioMayorista: precios.precioMayorista(v, v.producto),
-      };
-    })
-    .filter((f) => !q || [f.sku, f.producto, f.skuAgrupador, f.color, f.talle].some((x) => String(x || '').toLowerCase().includes(q)))
-    .sort((a, b) => String(a.producto).localeCompare(String(b.producto)) || String(a.sku).localeCompare(String(b.sku)));
+  // Se filtra, se ordena y se corta la página ANTES de contar el stock: no depende de él y con 30.000 variantes es el costo.
+  const todas = variantes
+    .map((v) => ({ v, ...ejesDe(v) }))
+    .filter(({ v, color, talle }) => !q || [v.sku, v.producto.titulo, v.producto.skuAgrupador, color, talle].some((x) => String(x || '').toLowerCase().includes(q)))
+    .sort((a, b) => String(a.v.producto.titulo).localeCompare(String(b.v.producto.titulo)) || String(a.v.sku).localeCompare(String(b.v.sku)));
   const por = Math.min(Math.max(Number(porPagina) || 100, 1), 500);
   const pag = Math.max(Number(pagina) || 1, 1);
-  return { cuentaId: cuenta.id, total: filas.length, pagina: pag, porPagina: por, variantes: filas.slice((pag - 1) * por, pag * por) };
+  const deLaPagina = todas.slice((pag - 1) * por, pag * por);
+  const cantidades = locales.length
+    ? await cantidadesPublicables(cuenta.businessId, locales, deLaPagina.map((x) => x.v), { colchon: await cuentasMl.colchonDe(cuenta), cuentaId: cuenta.id })
+    : new Map();
+  const filas = deLaPagina.map(({ v, color, talle }) => ({
+    sku: v.sku, producto: v.producto.titulo, skuAgrupador: v.producto.skuAgrupador, color, talle,
+    disponible: cantidades.get(v.id)?.cantidad || 0,
+    variantId: v.id, pausada: Boolean(cantidades.get(v.id)?.pausada),
+    precioMayorista: precios.precioMayorista(v, v.producto),
+  }));
+  return { cuentaId: cuenta.id, total: todas.length, pagina: pag, porPagina: por, variantes: filas };
 }
 
 // ── La liquidación ────────────────────────────────────────────────
@@ -121,7 +121,10 @@ const redondear = (n) => Math.round(n * 100) / 100;
 /** Un día AAAA-MM-DD de Argentina (UTC-3, sin horario de verano) como instante. */
 function inicioDelDia(texto) {
   const d = DIA.test(String(texto || '')) ? new Date(`${texto}T00:00:00-03:00`) : null;
-  return d && !Number.isNaN(d.getTime()) ? d : null;
+  // Que el día exista (el 30 de febrero corre a marzo) y sea razonable (el año 0 desborda la base).
+  const existe = d && !Number.isNaN(d.getTime()) && d.getUTCFullYear() >= 2000
+    && d.toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }) === texto;
+  return existe ? d : null;
 }
 
 /*

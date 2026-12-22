@@ -103,7 +103,8 @@ const errorHandler = (err, req, res, next) => { // eslint-disable-line no-unused
 
   // La ruta ubica el problema en el proyecto; los params/body nunca se loguean.
   const contexto = { ruta: `${req.method} ${req.route?.path || req.path}`, status };
-  if (status >= 500) log.error('http', mensajeSeguro(err), contexto);
+  // La cola de fotos llena es esperable, no un fallo del servidor.
+  if (status >= 500 && err.detalles?.codigo !== 'FOTOS_OCUPADO') log.error('http', mensajeSeguro(err), contexto);
   else log.warn('http', mensajeSeguro(err), contexto);
 
   /*
