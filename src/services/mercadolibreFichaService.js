@@ -41,7 +41,7 @@ function normalizarAtributos(lista) {
   const salida = [];
   for (const a of Array.isArray(lista) ? lista : []) {
     const t = tagsDe(a);
-    if (!a?.id || t.hidden || t.read_only || t.fixed || ATRIBUTO_DE_ML.test(a.id) || (NO_EN_FICHA.has(a.id) && a.id !== 'GTIN')) continue;
+    if (!a?.id || (t.hidden && a.id !== 'EMPTY_GTIN_REASON') || t.read_only || t.fixed || ATRIBUTO_DE_ML.test(a.id) || (NO_EN_FICHA.has(a.id) && a.id !== 'GTIN')) continue;
     const motivo = ['required', 'catalog_required', 'new_required'].find((x) => t[x]) || (t.conditional_required ? 'condicional' : null);
     salida.push({
       id: a.id,
