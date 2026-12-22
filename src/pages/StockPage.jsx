@@ -10,7 +10,7 @@ import { PageHeader, EmptyState } from "../components/ui/Layout";
 import Modal from "../components/ui/Modal";
 import AumentarPreciosModal from "../components/products/AumentarPreciosModal";
 import { useAuth } from "../context/AuthContext";
-import { canEdit } from "../utils/permissions";
+import { canEdit, canView } from "../utils/permissions";
 import { useForm, Controller } from "react-hook-form";
 import StockTabs from "../components/stock/StockTabs";
 import SelectDeLista from "../components/products/SelectDeLista";
@@ -19,6 +19,7 @@ import SelectDeTela from "../components/products/SelectDeTela";
 import { fetchTelas } from "../services/telaService";
 import { suggestSku } from "../services/skuService";
 import { resumenFotos, fotosDeGrupo } from "../services/fotoService";
+import { getMlCuentas, pausarMl, cuentasDeMarca } from "../services/mercadolibreService";
 
 const POR_PAGINA = 50;
 
@@ -66,6 +67,32 @@ export default function StockPage() {
   const [listas, setListas] = useState({ categorias: [], generos: [] });
   const [telas, setTelas] = useState([]);
   useEffect(() => { fetchListasProducto().then(setListas).catch(() => {}); fetchTelas({ todas: true }).then(setTelas).catch(() => {}); }, []);
+  // Las cuentas de ML, para ponerle nombre a cada marca "publicado en". Sin permiso o si falla, los chips quedan sin nombre.
+  const [cuentasMl, setCuentasMl] = useState(null);
+  const [pausando, setPausando] = useState(false);
+  useEffect(() => {
+    if (canView(user, "integraciones")) getMlCuentas().then((r) => setCuentasMl(r.cuentas)).catch(() => {});
+  }, [user]);
+
+  // Pausar o reanudar en UNA cuenta de ML: el servidor deja la cantidad en 0 (persistente) o la repone en la próxima sincronización.
+  async function pausarEn(cuentaId, nombre, variantes, pausar) {
+    setPausando(true); setError(""); setAviso("");
+    try {
+      const r = await pausarMl(cuentaId, variantes.map((v) => v.id), pausar);
+      const dicho = [...(r.avisos || []), ...(r.omitidas || []).map((o) => o.motivo)];
+      setAviso(`${nombre}: ${r.cambiadas.length} variante(s) ${pausar ? "pausada(s)" : "reanudada(s)"}.${dicho.length ? ` ${dicho.join(" ")}` : ""}`);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      await load(search, catalogo, filtros, page);
+    } catch (e) {
+      setError(e.response?.data?.message || "No se pudo cambiar la pausa en Mercado Libre.");
+    } finally {
+      setPausando(false);
+    }
+  }
+  const chipsMl = (variantes) => (
+    <ChipsMl variantes={variantes} cuentas={cuentasMl} puedeEditar={canEdit(user, "integraciones")} ocupado={pausando} onPausar={pausarEn} />
+  );
+
   function filtrar(cambio) {
     const nuevos = { ...filtros, ...cambio };
     setFiltros(nuevos);
@@ -376,34 +403,16 @@ export default function StockPage() {
                       <span className="tag-chip">{g.skuAgrupador}</span>
                       {g.tela && <span className="rounded-full bg-paper-200 px-2 py-0.5 text-[11px] font-medium text-ink-800" title="Tela">{g.tela}</span>}
                       {/*
-                        * Si está publicado online, y hasta dónde.
+                        * Si está publicado en Mercado Libre, en qué cuenta y hasta dónde.
                         *
                         * Sin esto la única forma de saberlo era abrir Mercado
                         * Libre y buscar el SKU a mano. Y lo que más importa no
                         * es el sí ni el no, sino el "algunas": un producto con
                         * cuatro talles publicados de seis se ve igual de bien
                         * en la publicación y sin embargo hay dos que nadie
-                        * puede comprar.
+                        * puede comprar. El chip también pausa o reanuda.
                         */}
-                      {!esEvento && g.sincronizadas > 0 && (
-                        <span
-                          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                            g.sincronizadas === g.variants.length
-                              ? "bg-teal-50 text-teal-600"
-                              : "bg-brass-50 text-brass-700"
-                          }`}
-                          title={
-                            g.sincronizadas === g.variants.length
-                              ? "Todas las variantes están publicadas online"
-                              : `${g.sincronizadas} de ${g.variants.length} variantes están publicadas online`
-                          }
-                        >
-                          <Store size={11} />
-                          {g.sincronizadas === g.variants.length
-                            ? "En línea"
-                            : `En línea ${g.sincronizadas}/${g.variants.length}`}
-                        </span>
-                      )}
+                      {!esEvento && chipsMl(g.variants)}
                     </div>
                     </div>
                     </div>
@@ -435,6 +444,7 @@ export default function StockPage() {
                           <tr className="text-left text-xs uppercase tracking-wide text-ink-500">
                             <th className="py-1 pl-6 pr-3 font-medium">Variante</th>
                             <th className="px-3 py-1 font-medium">SKU y código de barras</th>
+                            <th className="px-3 py-1 font-medium">Mercado Libre</th>
                             <th className="px-3 py-1 text-right font-medium">Stock</th>
                           </tr>
                         </thead>
@@ -447,6 +457,9 @@ export default function StockPage() {
                               <td className="whitespace-nowrap px-3 py-2">
                                 <span className="tag-chip">{v.sku}</span>
                                 <EanDeVariante id={v.id} codigoBarras={v.codigoBarras} />
+                              </td>
+                              <td className="px-3 py-2">
+                                <div className="flex flex-wrap gap-1.5">{chipsMl([v]) || <span className="text-ink-400">—</span>}</div>
                               </td>
                               <td className="px-3 py-2 text-right">
                                 <span className={`badge ${v.stock === 0 ? "badge-out" : v.stock <= v.stockMinimo ? "badge-low" : "badge-ok"}`}>{v.stock} un.</span>
@@ -485,6 +498,57 @@ export default function StockPage() {
       <NewProductModal open={newProductOpen} onClose={() => setNewProductOpen(false)} onCreated={() => { setNewProductOpen(false); load(search); }} />
     </div>
   );
+}
+
+/*
+ * Las marcas "Mercado Libre" de un producto o de una variante, una por cuenta: dónde está publicado, cuánto de eso y qué
+ * parte está pausada desde Stocker (cantidad 0 que la sincronización no pisa). Con permiso de editar integraciones es un
+ * botón que pausa o reanuda todo lo que cubre (las `variantes` que le llegan).
+ */
+function ChipsMl({ variantes, cuentas, puedeEditar, ocupado, onPausar }) {
+  const principalId = cuentas?.find((c) => c.principal)?.id ?? cuentas?.[0]?.id ?? 0;
+  const porCuenta = new Map();
+  const de = (id) => { if (!porCuenta.has(id)) porCuenta.set(id, { publicadas: new Set(), pausadas: new Set() }); return porCuenta.get(id); };
+  for (const v of variantes) {
+    for (const id of cuentasDeMarca(v.sincronizadoCon, principalId)) de(id).publicadas.add(v.id);
+    for (const id of cuentasDeMarca(v.pausadoEnMl, principalId)) { de(id).publicadas.add(v.id); de(id).pausadas.add(v.id); }
+  }
+  if (!porCuenta.size) return null;
+  const varias = cuentas?.length > 1;
+  return [...porCuenta].map(([id, { publicadas, pausadas }]) => {
+    const nombre = cuentas?.find((c) => c.id === id)?.nombre || "Mercado Libre";
+    const todasPausadas = pausadas.size > 0 && pausadas.size === publicadas.size;
+    const parcial = variantes.length > 1 && publicadas.size < variantes.length;
+    const reanuda = variantes.every((v) => pausadas.has(v.id));
+    const entera = variantes.length > 1 ? `la publicación entera (${variantes.length} variantes)` : "esta variante";
+    const clases = `inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+      todasPausadas ? "bg-paper-200 text-ink-600" : parcial || pausadas.size ? "bg-brass-50 text-brass-700" : "bg-teal-50 text-teal-600"}`;
+    const texto = (
+      <>
+        <Store size={11} />
+        {varias ? `ML · ${nombre}` : "Mercado Libre"}
+        {parcial && ` ${publicadas.size}/${variantes.length}`}
+        {pausadas.size > 0 && ` · Pausada${pausadas.size < publicadas.size ? ` ${pausadas.size}/${publicadas.size}` : ""}`}
+      </>
+    );
+    const titulo = `Publicado en Mercado Libre (${nombre}): ${publicadas.size} de ${variantes.length} variante(s)${pausadas.size ? `, ${pausadas.size} pausada(s) desde Stocker` : ""}.`;
+    // id 0 = la principal sin saber cuál es (no cargaron las cuentas): no hay a quién mandarle la pausa.
+    if (!puedeEditar || !id) return <span key={id} className={clases} title={titulo}>{texto}</span>;
+    return (
+      <button
+        key={id} type="button" disabled={ocupado} className={`${clases} hover:opacity-80 disabled:opacity-50`}
+        title={`${titulo} Tocá para ${reanuda ? "reanudar" : "pausar"}.`}
+        onClick={() => {
+          const ok = reanuda
+            ? confirm(`¿Reanudar ${entera} en ${nombre}? El stock se repone en la próxima sincronización.`)
+            : confirm(`¿Pausar ${entera} en ${nombre}? Queda en 0 y la sincronización no la vuelve a activar hasta que la reanudes.`);
+          if (ok) onPausar(id, nombre, variantes, !reanuda);
+        }}
+      >
+        {texto}
+      </button>
+    );
+  });
 }
 
 function NewProductModal({ open, onClose, onCreated }) {

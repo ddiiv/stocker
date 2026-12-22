@@ -81,6 +81,8 @@ function groupBySkuAgrupador(products) {
       // la sincronización de Mercado Libre; nulo es "no está publicada".
       sincronizadoCon: v.sincronizadoCon || null,
       sincronizadoEn: v.sincronizadoEn || null,
+      // Las cuentas de ML donde está pausada desde Stocker, con el mismo formato que sincronizadoCon.
+      pausadoEnMl: v.pausadoEnMl || null,
       /*
        * El precio de la variante si lo tiene; si no, el del producto.
        *

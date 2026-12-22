@@ -13,10 +13,14 @@ import { PageHeader, Card } from "../components/ui/Layout";
 import Postventa from "../components/mercadolibre/Postventa";
 import Modal from "../components/ui/Modal";
 import CuentasMl from "../components/mercadolibre/CuentasMl";
+import ProductosPorCuentaMl from "../components/mercadolibre/ProductosPorCuentaMl";
+import { useAuth } from "../context/AuthContext";
+import { canEdit } from "../utils/permissions";
 import { SelectorCuentaMl } from "../components/mercadolibre/CuentaMl";
 
 export default function MercadoLibrePage() {
   const [params, setParams] = useSearchParams();
+  const { user } = useAuth();
   const [status, setStatus] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -347,6 +351,9 @@ export default function MercadoLibrePage() {
           onAviso={setAviso}
         />
       )}
+
+      {/* Qué productos publica cada cuenta: con una sola cuenta todo va a ella y no hay nada que elegir. */}
+      {status?.configurado && cuentas.length > 1 && canEdit(user, "integraciones") && <ProductosPorCuentaMl />}
 
       {/* Conectada */}
       {conectado && (

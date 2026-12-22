@@ -106,6 +106,41 @@ export async function setCuentasDeProductoMl(productId, cuentaIds) {
   return data;
 }
 
+/**
+ * La matriz producto × cuenta (del dueño): { maximo, cuentas, productos: [{ productId, skuAgrupador, titulo, categoria, tela,
+ * asignadas, efectivas, porDefecto, enMl }] }. Sin paginar.
+ */
+export async function getProductosPorCuentaMl() {
+  const { data } = await base.get("/mercadolibre/productos/cuentas");
+  return data;
+}
+
+/**
+ * Guarda en tanda (hasta 200) el conjunto FINAL de cuentas de cada producto: cambios = [{ productId, cuentaIds }].
+ * Un producto que falla (tope, otro negocio) queda en su fila y el resto sigue: { resultados, ok, fallaron, avisos }.
+ */
+export async function setProductosPorCuentaMl(cambios) {
+  const { data } = await base.put("/mercadolibre/productos/cuentas", { cambios });
+  return data;
+}
+
+/**
+ * Pausa (o reanuda) variantes en UNA cuenta: queda en 0 y la sincronización lo respeta. `cuentaId` va siempre, sin él
+ * el back da 400. { cuentaId, pausar, cambiadas, omitidas: [{ variantId, motivo }], avisos }.
+ */
+export async function pausarMl(cuentaId, variantIds, pausar) {
+  const { data } = await base.put("/mercadolibre/pausas", { variantIds, pausar }, { params: { cuentaId } });
+  return data;
+}
+
+/** Los ids de cuenta de una marca como 'mercadolibre:3,mercadolibre:7'; 'mercadolibre' a secas es la principal. */
+export function cuentasDeMarca(texto, principalId) {
+  return String(texto || "").split(",").map((m) => m.trim())
+    .filter((m) => m === "mercadolibre" || m.startsWith("mercadolibre:"))
+    .map((m) => (m === "mercadolibre" ? principalId : Number(m.slice(13))))
+    .filter((id) => Number.isInteger(id) && id >= 0);
+}
+
 /** Simula la sincronización: devuelve qué cambiaría sin tocar ML. */
 export async function previewMlSync() {
   const { data } = await http.get("/mercadolibre/preview");
