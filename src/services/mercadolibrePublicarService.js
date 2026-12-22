@@ -229,7 +229,7 @@ function precioMl(costo, p = PARAMETROS_POR_DEFECTO) {
     costo: c,
     neto: redondear2(neto),
     llevaEnvio,
-    llevaCuotas: llevaEnvio,
+    llevaCuotas: llevaEnvio && cuo > 0, // con cuotas en 0 % sólo hay envío gratis: sale Clásica
     publicado,
     conDescuento: redondear2(conDescuento),
     cobraMl: redondear2(cobraMl),
