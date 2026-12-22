@@ -92,7 +92,7 @@ async function stockDeLaCuenta(cuenta, { buscar = '', pagina = 1, porPagina = 10
   const locales = await stockService.localesQueAbastecenOnline(cuenta.businessId);
   const variantes = await variantesPublicables(cuenta.businessId, { soloActivas: true, cuenta });
   const cantidades = locales.length
-    ? await cantidadesPublicables(cuenta.businessId, locales, variantes, { colchon: await cuentasMl.colchonDe(cuenta) })
+    ? await cantidadesPublicables(cuenta.businessId, locales, variantes, { colchon: await cuentasMl.colchonDe(cuenta), cuentaId: cuenta.id })
     : new Map();
   const q = String(buscar || '').trim().toLowerCase();
   const filas = variantes
@@ -101,6 +101,7 @@ async function stockDeLaCuenta(cuenta, { buscar = '', pagina = 1, porPagina = 10
       return {
         sku: v.sku, producto: v.producto.titulo, skuAgrupador: v.producto.skuAgrupador, color, talle,
         disponible: cantidades.get(v.id)?.cantidad || 0,
+        variantId: v.id, pausada: Boolean(cantidades.get(v.id)?.pausada),
         precioMayorista: precios.precioMayorista(v, v.producto),
       };
     })

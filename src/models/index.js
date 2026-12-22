@@ -1573,6 +1573,8 @@ const ProductVariant = db.define('ProductVariant', {
    */
   sincronizadoCon: { type: DataTypes.STRING(120), allowNull: true },
   sincronizadoEn:  { type: DataTypes.DATE, allowNull: true },
+  // Cuentas de ML donde Stocker la mantiene en 0 a pedido ('mercadolibre:<id>,...'). Ver mercadolibreCuentasService.pausarVariantes.
+  pausadoEnMl:     { type: DataTypes.STRING(120), allowNull: true },
   activo:          { type: DataTypes.BOOLEAN, defaultValue: true },
   /*
    * Precio propio de la variante. NULL = usa el del producto.

@@ -42,11 +42,13 @@ async function variantesPublicables(businessId, { soloActivas = false, cuenta = 
 /*
  * Cuánto le toca publicar a cada variante: lo disponible en los locales que
  * abastecen online, menos su margen de seguridad y el colchón de la cuenta.
+ * Con `cuentaId`, lo que el dueño pausó desde Stocker en esa cuenta sale en 0 (`pausada`): así lo respetan solas
+ * la sincronización, reactivar, republicar y la cobertura. Sin cuentaId (la tienda) no cambia nada.
  *
  * El stock de todas las variantes sale en una sola consulta: preguntarlo de a
  * una eran tantas idas a la base como artículos publicados.
  */
-async function cantidadesPublicables(businessId, locales, variantes, { colchon = 0 } = {}) {
+async function cantidadesPublicables(businessId, locales, variantes, { colchon = 0, cuentaId = null } = {}) {
   const filasStock = await VariantStock.findAll({
     where: { businessId, locationId: locales.map((l) => l.id) },
     attributes: ['productVariantId', 'stock', 'reservado'],
@@ -85,7 +87,8 @@ async function cantidadesPublicables(businessId, locales, variantes, { colchon =
     // despachar, y mandarlo a ML sería pedirle que ofrezca deuda.
     const hay = Math.max(0, disponible.get(v.id) || 0);
     // El colchón es de la cuenta (no de la variante): unidades que quedan para la cuenta principal.
-    salida.set(v.id, { disponible: hay, margen, cantidad: Math.max(0, hay - margen - colchon) });
+    const pausada = Boolean(cuentaId) && String(v.pausadoEnMl || '').split(',').includes(`mercadolibre:${cuentaId}`);
+    salida.set(v.id, { disponible: hay, margen, cantidad: pausada ? 0 : Math.max(0, hay - margen - colchon), pausada });
   }
   return salida;
 }

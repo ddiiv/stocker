@@ -1062,7 +1062,7 @@ async function datosDeStocker(businessId, skus, cuenta = null) {
     order: [['id', 'ASC']],
   });
   // El mismo número que publica la sincronización: disponible en los locales online menos el margen.
-  const cantidades = await cantidadesPublicables(businessId, locales, variantes, { colchon: cuenta ? await cuentasMl.colchonDe(cuenta) : 0 });
+  const cantidades = await cantidadesPublicables(businessId, locales, variantes, { colchon: cuenta ? await cuentasMl.colchonDe(cuenta) : 0, cuentaId: cuenta?.id });
   const datos = new Map();
   // La cuenta de un revendedor parte del precio MAYORISTA: el costo del dueño no sale nunca de acá.
   const reventa = cuenta?.tipo === 'revendedor';

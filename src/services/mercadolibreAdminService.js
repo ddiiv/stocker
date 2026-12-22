@@ -233,7 +233,7 @@ async function listar(businessId, { buscar = '', conProblemas = false, pagina = 
   const { cuenta } = await conectar(businessId, cuentaId);
   const { destinos, cruce, grupos } = await leerGrupos(businessId, cuenta, { fresco });
   const locales = await stockService.localesQueAbastecenOnline(businessId);
-  const cantidades = locales.length ? await publicables.cantidadesPublicables(businessId, locales, cruce.variantes, { colchon: await cuentasMl.colchonDe(cuenta) }) : null;
+  const cantidades = locales.length ? await publicables.cantidadesPublicables(businessId, locales, cruce.variantes, { colchon: await cuentasMl.colchonDe(cuenta), cuentaId: cuenta.id }) : null;
   for (const g of grupos) {
     for (const f of g.variantes) {
       f.stockStocker = cantidades && f.variantId ? (cantidades.get(f.variantId)?.cantidad || 0) : null;

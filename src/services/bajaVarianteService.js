@@ -43,7 +43,7 @@ async function darDeBaja(variant, { businessId, employeeId = null }) {
     }
     await variant.update({
       activo: false, sku: codigoDeBaja(sku, variant.id, LARGO.variante), codigoBarras: null,
-      sincronizadoCon: null, sincronizadoEn: null,
+      sincronizadoCon: null, sincronizadoEn: null, pausadoEnMl: null,
     }, { transaction: t });
   });
 

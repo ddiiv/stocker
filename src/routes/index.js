@@ -556,6 +556,9 @@ r.get   ('/mercadolibre/cuentas/:id/liquidacion', requireAuth, requirePermission
 r.get   ('/mercadolibre/stock',       requireAuth, requirePermission('integraciones','ver'),    mlCtrl.stockDeLaCuenta);
 r.delete('/mercadolibre/cuentas/:id', requireAuth, requirePermission('integraciones','editar'), mlCtrl.disconnect);
 // En qué cuentas se publica un producto (hasta 3; sin asignar, sólo la principal).
+r.get   ('/mercadolibre/productos/cuentas', requireAuth, requirePermission('integraciones','ver'),    mlCtrl.productosPorCuenta);
+r.put   ('/mercadolibre/productos/cuentas', requireAuth, requirePermission('integraciones','editar'), requireFeature(FEATURES.ECOMMERCE), mlCtrl.guardarProductosPorCuenta);
+r.put   ('/mercadolibre/pausas',      requireAuth, requirePermission('integraciones','editar'), requireFeature(FEATURES.ECOMMERCE), mlCtrl.pausar);
 r.get   ('/mercadolibre/productos/:id/cuentas', requireAuth, requirePermission('integraciones','ver'),    mlCtrl.productoCuentas);
 r.put   ('/mercadolibre/productos/:id/cuentas', requireAuth, requirePermission('integraciones','editar'), mlCtrl.guardarProductoCuentas);
 r.get   ('/mercadolibre/preview',     requireAuth, requirePermission('integraciones','ver'),    mlCtrl.preview);

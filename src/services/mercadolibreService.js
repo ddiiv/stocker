@@ -962,7 +962,7 @@ async function reactivar(businessId, { mlItemIds, cuentaId = null }) {
 
   const locales = await stockService.localesQueAbastecenOnline(businessId);
   const variantes = await variantesPublicables(businessId, { soloActivas: true, cuenta });
-  const cantidades = locales.length ? await cantidadesPublicables(businessId, locales, variantes, { colchon: await cuentas.colchonDe(cuenta) }) : new Map();
+  const cantidades = locales.length ? await cantidadesPublicables(businessId, locales, variantes, { colchon: await cuentas.colchonDe(cuenta), cuentaId: cuenta.id }) : new Map();
   const porSkuStocker = new Map(variantes.map((v) => [v.sku, v]));
   const cantidadDe = (sku) => {
     const v = sku ? porSkuStocker.get(sku) : null;
@@ -987,7 +987,11 @@ async function reactivar(businessId, { mlItemIds, cuentaId = null }) {
       ? item.variations.some((v) => cantidadDe(skuDe(v)) > 0)
       : cantidadDe(skuDe(item)) > 0;
     if (!conStock && !enFull) {
-      return rechazar('No tiene stock en Stocker: Mercado Libre la volvería a pausar enseguida.');
+      const skusDelItem = (item.variations?.length ? item.variations : [item]).map(skuDe);
+      const pausadaAca = skusDelItem.every((sku) => cantidades.get(porSkuStocker.get(sku)?.id)?.pausada);
+      return rechazar(pausadaAca
+        ? 'Está pausada desde Stocker: reanudala desde Stock y se repone sola.'
+        : 'No tiene stock en Stocker: Mercado Libre la volvería a pausar enseguida.');
     }
     try {
       await conReintento(() => httpML.put(`${ML_API}/items/${item.id}`, { status: 'active' }, { headers }));
@@ -1045,7 +1049,7 @@ async function republicar(businessId, { mlItemId, cuentaId = null }) {
   }
 
   const variantes = await variantesPublicables(businessId, { soloActivas: true, cuenta });
-  const cantidades = await cantidadesPublicables(businessId, locales, variantes, { colchon: await cuentas.colchonDe(cuenta) });
+  const cantidades = await cantidadesPublicables(businessId, locales, variantes, { colchon: await cuentas.colchonDe(cuenta), cuentaId: cuenta.id });
   const porSkuStocker = new Map(variantes.map((v) => [v.sku, v]));
   const cantidadDe = (sku) => {
     const v = sku ? porSkuStocker.get(sku) : null;
@@ -1102,7 +1106,7 @@ async function coberturaMl(businessId, { cuentaId = null } = {}) {
   const { porSku } = await destinosDeLaCuenta(cuenta, businessId, { incluirFinalizadas: true });
   const variantes = await variantesPublicables(businessId, { soloActivas: true, cuenta });
   const cantidades = locales.length
-    ? await cantidadesPublicables(businessId, locales, variantes, { colchon: await cuentas.colchonDe(cuenta) })
+    ? await cantidadesPublicables(businessId, locales, variantes, { colchon: await cuentas.colchonDe(cuenta), cuentaId: cuenta.id })
     : new Map();
 
   const porProducto = new Map();
@@ -1218,7 +1222,7 @@ async function sincronizarStock(businessId, { simular = false, skus = null, cuen
 
   // Sólo los productos que van a esta cuenta; con un colchón de unidades que quedan para la principal.
   const variantes = await variantesPublicables(businessId, { cuenta });
-  const cantidades = await cantidadesPublicables(businessId, locales, variantes, { colchon: await cuentas.colchonDe(cuenta) });
+  const cantidades = await cantidadesPublicables(businessId, locales, variantes, { colchon: await cuentas.colchonDe(cuenta), cuentaId: cuenta.id });
 
   const sincronizados = [];
   const sinPublicacion = [];

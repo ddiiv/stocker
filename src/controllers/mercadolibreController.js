@@ -197,6 +197,28 @@ const guardarProductoCuentas = async (req, res, next) => {
   } catch (e) { next(e); }
 };
 
+/*
+ * GET/PUT /api/mercadolibre/productos/cuentas: la matriz producto × cuenta y su guardado en tanda (del dueño).
+ * PUT /api/mercadolibre/pausas?cuentaId=  { variantIds, pausar }: pausa o reanuda variantes en UNA cuenta. Sin
+ * cuentaId es 400 (no cae en la principal); la cuenta se valida contra el negocio y el alcance del revendedor.
+ */
+const productosPorCuenta = async (req, res, next) => {
+  try { res.json(await cuentasMl.productosPorCuenta(req.auth.businessId)); } catch (e) { next(e); }
+};
+
+const guardarProductosPorCuenta = async (req, res, next) => {
+  try { res.json(await cuentasMl.asignarEnTanda(req.auth.businessId, req.body?.cambios)); } catch (e) { next(e); }
+};
+
+const pausar = async (req, res, next) => {
+  try {
+    const { businessId } = req.auth;
+    if (req.query.cuentaId === undefined || req.query.cuentaId === '') return res.status(400).json({ message: 'Falta la cuenta (cuentaId).' });
+    const cuenta = await cuentasMl.cuentaDe(businessId, req.query.cuentaId, { alcance: cuentasMl.alcanceDe(req.auth) });
+    res.json(await cuentasMl.pausarVariantes(cuenta, req.body?.variantIds, req.body?.pausar));
+  } catch (e) { next(e); }
+};
+
 // GET /api/mercadolibre/auth-url  → devuelve la URL de autorización de ML
 const authUrl = async (req, res, next) => {
   try {
@@ -766,6 +788,6 @@ const notificacion = async (req, res) => {
   }
 };
 
-module.exports = { status, listarCuentas, actualizarCuenta, stockDeLaCuenta, liquidacion, productoCuentas, guardarProductoCuentas, authUrl, callback, disconnect, preview, sync, importarPedidos, getLocales, setLocales, listLinks, upsertLink, deleteLink, notificacion, cobertura, republicar, reactivar, importarEstado,
+module.exports = { status, listarCuentas, actualizarCuenta, stockDeLaCuenta, liquidacion, productoCuentas, guardarProductoCuentas, productosPorCuenta, guardarProductosPorCuenta, pausar, authUrl, callback, disconnect, preview, sync, importarPedidos, getLocales, setLocales, listLinks, upsertLink, deleteLink, notificacion, cobertura, republicar, reactivar, importarEstado,
   publicarParametros, publicarGuardarParametros, publicarVistaPrevia, publicarCategorias, publicarCategoria, publicarFicha, publicarGuardarFicha, publicarMedidas, publicarValidar, publicarDescuento, publicarUnificarColores, publicarTanda, publicarEstado, publicarFotos, publicarFotosEstado, publicarGuias, publicarGuiasEstado,
   adminVincular, adminDesvincular, adminListar, adminDescripcion, adminGuardarDescripcion, adminNombre, adminEstado, adminColores, adminCalcular, adminPreciosVista, adminPreciosAplicar, adminPreciosEstado };

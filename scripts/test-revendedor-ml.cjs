@@ -393,6 +393,41 @@ const idsDe = (jornada) => (jornada?.paquetes || []).flatMap((p) => p.ventas.map
     chk('el stock de la cuenta de otro: 404', 404, (await emp1('GET', `/api/mercadolibre/stock?cuentaId=${R2.id}`)).status);
     chk('buscar filtra', ['QA-RV-2-V'], ((await emp1('GET', '/api/mercadolibre/stock?buscar=QA-RV-2')).json?.variantes || []).map((x) => x.sku));
 
+    // ── 9b ──────────────────────────────────────────────────────────
+    tit('9b. PAUSAR DESDE STOCKER: SÓLO EN SUS CUENTAS');
+    // La escritura contra ML va en este proceso (simulado). El server no está simulado: sus rutas se prueban con R1 sin
+    // forma de hablar con ML (sin refresh token y vencido), así la pausa responde igual y avisa que ML no se tocó.
+    CATALOGOS.get(U.R1).push(pubItem('MLA9930', P2.v.sku, 7));   // suya, mismo SKU que P2 y SIN vincular
+    ESCRITURAS.length = 0;
+    const pz = await cuentasMl.pausarVariantes(R1, [P1.v.id, P2.v.id], true);
+    chk('pausar en R1: cambian las dos variantes que se publican en R1', [ [P1.v.id, P2.v.id].sort((x, y) => x - y), []], [pz.cambiadas.slice().sort((x, y) => x - y), pz.omitidas]);
+    chk('el 0 se escribe con el token de R1 en la publicación vinculada', [[0], true], [ESCRITURAS.filter((e) => e.item === 'MLA9921').map((e) => e.cuerpo.available_quantity), ESCRITURAS.every((e) => e.token === `TOKEN-${U.R1}`)]);
+    chk('la publicación suya NO vinculada con el mismo SKU no se toca', [], ESCRITURAS.filter((e) => e.item === 'MLA9930'));
+    await R1.update({ refreshToken: null, tokenExpiraEn: new Date(Date.now() - 3600e3) });
+    const sp = await emp1('GET', '/api/mercadolibre/stock');
+    const fp = (sp.json?.variantes || []).find((x) => x.sku === P1.v.sku);
+    chk('GET /mercadolibre/stock del revendedor: pausada true, disponible 0 y el id de la variante', [true, 0, P1.v.id], [fp?.pausada, fp?.disponible, fp?.variantId]);
+    chk('la cuenta del revendedor 2 no se ve afectada (sigue publicando)', [false, 4], [(await emp2('GET', '/api/mercadolibre/stock')).json?.variantes?.find((x) => x.sku === P1.v.sku)?.pausada, (await emp2('GET', '/api/mercadolibre/stock')).json?.variantes?.find((x) => x.sku === P1.v.sku)?.disponible]);
+    const h1 = await emp1('PUT', `/api/mercadolibre/pausas?cuentaId=${R1.id}`, { variantIds: [P1.v.id], pausar: true });
+    chk('HTTP: el revendedor pausa en su cuenta: 200 (con ML sin conexión avisa y deja la marca)', [200, [P1.v.id], true], [h1.status, h1.json?.cambiadas, (h1.json?.avisos || []).some((x) => /OJO/.test(x))]);
+    chk('HTTP: con la cuenta del dueño: 404', 404, (await emp1('PUT', `/api/mercadolibre/pausas?cuentaId=${A.id}`, { variantIds: [P1.v.id], pausar: true })).status);
+    chk('HTTP: con la cuenta del otro revendedor: 404', 404, (await emp1('PUT', `/api/mercadolibre/pausas?cuentaId=${R2.id}`, { variantIds: [P1.v.id], pausar: true })).status);
+    chk('HTTP: sin cuentaId: 400 (no cae en la suya ni en la principal)', 400, (await emp1('PUT', '/api/mercadolibre/pausas', { variantIds: [P1.v.id], pausar: true })).status);
+    const ho = await emp2('PUT', `/api/mercadolibre/pausas?cuentaId=${R2.id}`, { variantIds: [P2.v.id], pausar: true });
+    chk('HTTP: una variante de un producto que no se publica en su cuenta va a omitidas, no se marca', [200, [], [P2.v.id], null], [ho.status, ho.json?.cambiadas, ho.json?.omitidas?.map((o) => o.variantId), (await ProductVariant.findByPk(P2.v.id)).pausadoEnMl?.split(',').filter((x) => x === `mercadolibre:${R2.id}`)[0] ?? null]);
+    chk('HTTP: variantIds vacío, o pausar que no es booleano: 400', [400, 400], [
+      (await emp1('PUT', `/api/mercadolibre/pausas?cuentaId=${R1.id}`, { variantIds: [], pausar: true })).status,
+      (await emp1('PUT', `/api/mercadolibre/pausas?cuentaId=${R1.id}`, { variantIds: [P1.v.id], pausar: 1 })).status]);
+    chk('la asignación de productos a cuentas sigue siendo del dueño: GET y PUT dan 403', [403, 403], [
+      (await emp1('GET', '/api/mercadolibre/productos/cuentas')).status, (await emp1('PUT', '/api/mercadolibre/productos/cuentas', { cambios: [{ productId: P1.p.id, cuentaIds: [R1.id] }] })).status]);
+    chk('y la lista blanca lo dice: pausas sí, la matriz no', [true, false, false], [rutaPermitida('PUT', '/mercadolibre/pausas'), rutaPermitida('GET', '/mercadolibre/productos/cuentas'), rutaPermitida('PUT', '/mercadolibre/productos/cuentas')]);
+    // (Pausar, no reanudar: reanudar encola la sincronización del server, que sí llegaría a ML.)
+    const hd = await dueno('PUT', `/api/mercadolibre/pausas?cuentaId=${R1.id}`, { variantIds: [P2.v.id], pausar: true });
+    chk('el dueño sí puede operar la cuenta del revendedor: pausa P2', [200, [P2.v.id]], [hd.status, hd.json?.cambiadas]);
+    await R1.update({ refreshToken: 'R', tokenExpiraEn: new Date(Date.now() + 5 * 3600e3) });
+    await cuentasMl.pausarVariantes(R1, [P1.v.id, P2.v.id], false);
+    chk('reanudar deja las variantes sin marca', [null, null], [(await ProductVariant.findByPk(P1.v.id)).pausadoEnMl, (await ProductVariant.findByPk(P2.v.id)).pausadoEnMl]);
+
     // ── 10 ──────────────────────────────────────────────────────────
     tit('10. LO QUE NO ES SUYO ESTÁ CERRADO (403)');
     const cerradas = [
