@@ -85,6 +85,8 @@ function groupBySkuAgrupador(products) {
       // Las cuentas de ML donde está pausada desde Stocker, con el mismo formato que sincronizadoCon.
       pausadoEnMl: v.pausadoEnMl || null,
       pausado: Boolean(v.pausado),
+      // Por el producto entero: un grupo puede juntar varios productos ("en otra tela") y `group.pausado` sale sólo del primero.
+      productoPausado: Boolean(p.pausado),
       /*
        * El precio de la variante si lo tiene; si no, el del producto.
        *
@@ -159,6 +161,24 @@ export async function pausarProducto(id, pausado) {
 
 export async function pausarVariantes(variantIds, pausado) {
   const { data } = await http.put("/products/variants/pausa", { variantIds, pausado });
+  return data;
+}
+
+/** Precios de varias variantes de una (hasta 500): items = [{ variantId, precioMinorista?, precioMayorista? }], null = vuelve a heredar. */
+export async function preciosMasivo(items) {
+  const { data } = await http.post("/products/precios-masivo", { items });
+  return data;
+}
+
+/** Mismo stock mínimo y/o margen de ML a varias variantes (hasta 500): cambios = { stockMinimo?, margenMl? }. */
+export async function editarVariantesMasivo(variantIds, cambios) {
+  const { data } = await http.put("/products/variants/masivo", { variantIds, ...cambios });
+  return data;
+}
+
+/** Baja de varias variantes (el back las hace de una; con muchas publicaciones revisar Mercado Libre tarda). */
+export async function eliminarVariantes(variantIds) {
+  const { data } = await http.post("/products/variants/eliminar", { variantIds }, { timeout: 120000 });
   return data;
 }
 

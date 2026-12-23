@@ -9,6 +9,7 @@ import EanDeVariante from "../components/products/EanDeVariante";
 import { PageHeader, EmptyState } from "../components/ui/Layout";
 import Modal from "../components/ui/Modal";
 import AumentarPreciosModal from "../components/products/AumentarPreciosModal";
+import BarraAccionesStock from "../components/products/BarraAccionesStock";
 import { useAuth } from "../context/AuthContext";
 import { canEdit, canView } from "../utils/permissions";
 import { useForm, Controller } from "react-hook-form";
@@ -74,6 +75,22 @@ export default function StockPage() {
     if (canView(user, "integraciones")) getMlCuentas().then((r) => setCuentasMl(r.cuentas)).catch(() => {});
   }, [user]);
 
+  // Variantes marcadas (ids) para las acciones masivas. Sin evento: tiene su propia pantalla.
+  const [seleccion, setSeleccion] = useState(() => new Set());
+  const puedeSeleccionar = canEdit(user, "stock") && !esEvento;
+  useEffect(() => { setSeleccion(new Set()); }, [search, catalogo, filtros, page]);
+  // Se trabaja siempre con lo marcado QUE SE VE: lo que ya no está en la página no se puede tocar por error.
+  const deLaPagina = groups.flatMap((g) => g.variants);
+  const seleccionadas = deLaPagina.filter((v) => seleccion.has(v.id));
+  function marcar(variantes, poner) {
+    setSeleccion((prev) => {
+      const n = new Set(prev);
+      for (const v of variantes) { if (poner) n.add(v.id); else n.delete(v.id); }
+      return n;
+    });
+  }
+  const marcadasDe = (variantes) => variantes.filter((v) => seleccion.has(v.id)).length;
+
   // Lo que se está mirando AHORA: la pausa tarda y, al volver, hay que recargar con la búsqueda y la página de ese momento, no las del clic.
   const vista = useRef({});
   vista.current = { search, catalogo, filtros, page };
@@ -97,6 +114,23 @@ export default function StockPage() {
   const chipsMl = (variantes) => (
     <ChipsMl variantes={variantes} cuentas={cuentasMl} puedeEditar={canEdit(user, "integraciones")} ocupado={pausando} onPausar={pausarEn} />
   );
+
+  // Termina una acción masiva: las tandas ya hechas cuentan, así que se recarga también si se cortó (con la vista de ahora).
+  function recargar() {
+    const ahora = vista.current;
+    return load(ahora.search, ahora.catalogo, ahora.filtros, ahora.page);
+  }
+  function accionHecha(mensaje) {
+    setSeleccion(new Set()); setAviso(mensaje);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    recargar();
+  }
+  function accionCortada(mensaje) {
+    recargar();
+    setAviso("");
+    setError(mensaje); // después de recargar: `load` limpia el error al empezar
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
 
   function filtrar(cambio) {
     const nuevos = { ...filtros, ...cambio };
@@ -264,7 +298,7 @@ export default function StockPage() {
       <StockTabs />
 
       {error && <p className="mb-4 rounded-md bg-brick-50 px-3 py-2 text-sm text-brick-500">{error}</p>}
-      {aviso && <p role="status" className="mb-4 rounded-md bg-paper-200 px-3 py-2 text-sm text-ink-900">{aviso}</p>}
+      {aviso && <p role="status" className="mb-4 max-h-60 overflow-y-auto whitespace-pre-line break-words rounded-md bg-paper-200 px-3 py-2 text-sm text-ink-900">{aviso}</p>}
       {importError && <p className="mb-4 rounded-md bg-brick-50 px-3 py-2 text-sm text-brick-500">{importError}</p>}
       {importResult && (
         <div className="mb-4 rounded-md border border-line bg-paper-100 px-3 py-2 text-sm text-ink-700">
@@ -363,7 +397,18 @@ export default function StockPage() {
           <table className="w-full min-w-[640px] text-sm">
             <thead>
               <tr className="border-b border-line bg-paper-100 text-left text-xs uppercase tracking-wide text-ink-600">
-                <th className="px-4 py-3 font-medium">Producto</th>
+                <th className="px-4 py-3 font-medium">
+                  <div className="flex items-center gap-2">
+                    {puedeSeleccionar && (
+                      <Casilla
+                        label="Seleccionar todas las variantes de la página"
+                        marcadas={marcadasDe(deLaPagina)} total={deLaPagina.length}
+                        onChange={(poner) => marcar(deLaPagina, poner)}
+                      />
+                    )}
+                    Producto
+                  </div>
+                </th>
                 <th className="px-4 py-3 font-medium">Categoría</th>
                 {/* Un producto de evento tiene UNA variante por definición y
                     no lleva stock: esas dos columnas serían "1 (0 colores, 0
@@ -381,6 +426,15 @@ export default function StockPage() {
                 <tr className="border-b border-line last:border-0 hover:bg-paper-100/70">
                   <td className="px-4 py-3">
                     <div className="flex items-start gap-2">
+                    {puedeSeleccionar && (
+                      <span className="mt-1">
+                        <Casilla
+                          label={`Seleccionar todas las variantes de ${g.title}`}
+                          marcadas={marcadasDe(g.variants)} total={g.variants.length}
+                          onChange={(poner) => marcar(g.variants, poner)}
+                        />
+                      </span>
+                    )}
                     {!esEvento && (
                       <button
                         type="button"
@@ -462,11 +516,19 @@ export default function StockPage() {
                           {ordenarVariantes(g.variants, "talle").map((v) => (
                             <tr key={v.id} className="border-t border-line">
                               <td className="whitespace-nowrap py-2 pl-6 pr-3 text-ink-800">
+                                {puedeSeleccionar && (
+                                  <input
+                                    type="checkbox" className="mr-2 align-middle" aria-label={`Seleccionar ${v.sku}`}
+                                    checked={seleccion.has(v.id)} onChange={(e) => marcar([v], e.target.checked)}
+                                  />
+                                )}
                                 {[v.variante1Valor, v.variante2Valor].filter(Boolean).join(" · ") || <span className="text-ink-400">—</span>}
                               </td>
                               <td className="whitespace-nowrap px-3 py-2">
                                 <span className="tag-chip">{v.sku}</span>
-                                {v.pausado && <span className="tag-chip ml-1.5" title="Pausada a mano: sale con 0 en todos los canales">Pausada</span>}
+                                {(v.pausado || v.productoPausado) && (
+                                  <span className="tag-chip ml-1.5" title={v.pausado ? "Pausada a mano: sale con 0 en todos los canales" : "Su producto está pausado entero: sale con 0 en todos los canales"}>Pausada</span>
+                                )}
                                 <EanDeVariante id={v.id} codigoBarras={v.codigoBarras} />
                               </td>
                               <td className="px-3 py-2">
@@ -489,6 +551,16 @@ export default function StockPage() {
         </div>
       )}
 
+      {!loading && puedeSeleccionar && seleccionadas.length > 0 && (
+        <BarraAccionesStock
+          variantes={seleccionadas}
+          puedeCuentas={canEdit(user, "integraciones") && cuentasMl?.length >= 2}
+          onLimpiar={() => setSeleccion(new Set())}
+          onHecho={accionHecha}
+          onError={accionCortada}
+        />
+      )}
+
       {/* Antes la lista se cortaba en 100 productos sin avisar. */}
       {!loading && groups.length > 0 && (
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm">
@@ -508,6 +580,18 @@ export default function StockPage() {
       <AumentarPreciosModal open={preciosOpen} onClose={() => setPreciosOpen(false)} onAplicado={(m) => { setAviso(m); load(search, catalogo, filtros, page); }} />
       <NewProductModal open={newProductOpen} onClose={() => setNewProductOpen(false)} onCreated={() => { setNewProductOpen(false); load(search); }} />
     </div>
+  );
+}
+
+// Casilla de "marcar todas": parcial (indeterminate) si sólo hay algunas marcadas, y apagada si no hay nada para marcar.
+function Casilla({ label, marcadas, total, onChange }) {
+  return (
+    <input
+      type="checkbox" aria-label={label} disabled={total === 0}
+      checked={total > 0 && marcadas === total}
+      ref={(el) => { if (el) el.indeterminate = marcadas > 0 && marcadas < total; }}
+      onChange={(e) => onChange(e.target.checked)}
+    />
   );
 }
 
