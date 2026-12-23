@@ -62,6 +62,30 @@ const chk = (t, c) => { if (c) { console.log(`  \x1b[32m✓\x1b[0m ${t}`); ok++;
   const fin = await cantidadesPublicables(b.id, locales, await variantesPublicables(b.id, { soloActivas: true }));
   chk('variante reactivada: vuelve su cantidad', fin.get(conStock.id).cantidad === antes.get(conStock.id).cantidad);
 
+  // Pausa masiva: varias variantes de una, con ids ajenos/inexistentes ignorados y entradas inválidas rechazadas.
+  const ctrl = require('../src/controllers/productController');
+  const llamar = async (body) => {
+    let status = 200, json;
+    const res = { status(c) { status = c; return res; }, json(j) { json = j; return res; } };
+    await ctrl.pausarVariantes({ auth: { businessId: b.id }, body }, res, (e) => { throw e; });
+    return { status, json };
+  };
+  const dos = delProducto.slice(0, 2).map((v) => v.id);
+  try {
+    const r = await llamar({ variantIds: [...dos, 999999999], pausado: true });
+    chk('masiva: pausa las pedidas y cuenta la ignorada', r.json.cambiadas === dos.length && r.json.ignoradas === 1);
+    const pm = await cantidadesPublicables(b.id, locales, await variantesPublicables(b.id, { soloActivas: true }));
+    chk('masiva: salen en 0', dos.every((id) => pm.get(id).cantidad === 0 && pm.get(id).pausada));
+    const ajena = await llamar({ variantIds: [dos[0]], pausado: true });
+    chk('masiva: otro negocio no las toca', (await (async () => { let st; await ctrl.pausarVariantes({ auth: { businessId: -1 }, body: { variantIds: [dos[0]], pausado: false } }, { status() { return this; }, json(j) { st = j; } }, () => {}); return st; })()).cambiadas === 0);
+    chk('masiva: sigue pausada tras el intento ajeno', (await ProductVariant.findByPk(dos[0])).pausado === true && ajena.status === 200);
+    const r2 = await llamar({ variantIds: dos, pausado: false });
+    chk('masiva: reactiva', r2.json.cambiadas === dos.length && (await ProductVariant.count({ where: { id: dos, pausado: true } })) === 0);
+  } finally { await ProductVariant.update({ pausado: false }, { where: { id: dos } }); }
+  chk('masiva: lista vacía → 400', (await llamar({ variantIds: [], pausado: true })).status === 400);
+  chk('masiva: ids no numéricos → 400', (await llamar({ variantIds: ['1; DROP'], pausado: true })).status === 400);
+  chk('masiva: sin "pausado" → 400', (await llamar({ variantIds: dos })).status === 400);
+
   console.log(`\nPasaron: ${ok}   Fallaron: ${ko}`);
   process.exit(ko ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });
