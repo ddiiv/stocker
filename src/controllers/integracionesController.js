@@ -106,6 +106,12 @@ const stockPortal = async (req, res, next) => {
   } catch (e) { next(e); }
 };
 
+const pausadosPortal = async (req, res, next) => {
+  try {
+    res.json(await require('../services/preciosIntegracionService').pausadosPortal({ businessId: req.integracion.businessId }));
+  } catch (e) { next(e); }
+};
+
 const catalogoTienda = async (req, res, next) => {
   try {
     const tienda = require('../services/tiendaService');
@@ -386,6 +392,6 @@ const clientesAsistente = async (req, res, next) => {
 module.exports = {
   negocioAsistente, productosAsistente, clientesAsistente,
   recibirPedido, resolucionesDePedidos, preciosPorSku, listar, revocar,
-  catalogoTienda, stockTienda, localesPortal, stockPortal, pedidoDeTienda, cancelarPedidoDeTienda,
+  catalogoTienda, stockTienda, localesPortal, stockPortal, pausadosPortal, pedidoDeTienda, cancelarPedidoDeTienda,
   resolucionesDeTienda, envioDeTienda, cobroDeTienda,
 };

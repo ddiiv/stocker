@@ -584,6 +584,37 @@ const updateProduct = async (req, res, next) => {
 };
 
 /*
+ * Avisa una pausa a los canales (ver avisarLote) y, al pausar, deja en 0 lo publicado en las cuentas de Mercado Libre
+ * sin sincronización, que no se enteran por la cola. Si ML demora se contesta igual (el proxy corta a los 30 s) y el
+ * cero termina solo. Devuelve los avisos para el dueño.
+ */
+async function avisarPausa(businessId, variantes, pausado) {
+  await require('../services/stockService').avisarLote(businessId, variantes);
+  const skus = variantes.map((v) => v.sku).filter(Boolean);
+  if (!skus.length) return [];
+  // Al reanudar, las cuentas sin sincronización quedaron en 0 y no se reponen solas: se le avisa al dueño.
+  if (!pausado) {
+    try {
+      const cuentas = require('../services/mercadolibreCuentasService');
+      return (await cuentas.cuentasDelNegocio(businessId, { soloActivas: true }))
+        .filter((c) => c.syncActiva === false && c.refreshToken)
+        .map((c) => `La cuenta ${cuentas.nombreDe(c)} tiene la sincronización apagada: si esto estaba publicado ahí quedó en 0 y no se repone solo. Cargale el stock en Mercado Libre o prendé la sincronización.`);
+    } catch (e) { return []; }
+  }
+  try {
+    const enMl = require('../services/mercadolibreService').dejarEnCeroSinSync(businessId, skus);
+    let reloj;
+    const demora = new Promise((listo) => { reloj = setTimeout(listo, 20000, null); });
+    const r = await Promise.race([enMl, demora]).finally(() => clearTimeout(reloj));
+    if (r) return r;
+    enMl.catch(() => {});
+    return ['Mercado Libre está demorando: revisá en unos minutos que haya quedado en 0 (si no, pausalo a mano).'];
+  } catch (e) {
+    return [`Quedó pausado en Stocker, pero no se pudo revisar Mercado Libre (${String(e.message).slice(0, 120)}). Si está publicado en una cuenta sin sincronización, pausalo a mano.`];
+  }
+}
+
+/*
  * PUT /api/products/:id/pausa  { pausado: true|false }
  *
  * Pausa (o reactiva) el producto entero en todos los canales: sus variantes salen en 0
@@ -596,8 +627,8 @@ const pausarProducto = async (req, res, next) => {
     if (!product) return res.status(404).json({ message: 'Producto no encontrado.' });
     await product.update({ pausado: req.body.pausado });
     const variantes = await ProductVariant.findAll({ where: { productId: product.id }, attributes: ['id', 'sku'] });
-    await require('../services/stockService').avisarLote(req.auth.businessId, variantes);
-    res.json({ id: product.id, pausado: product.pausado });
+    const avisos = await avisarPausa(req.auth.businessId, variantes, product.pausado);
+    res.json({ id: product.id, pausado: product.pausado, avisos });
   } catch (error) { next(error); }
 };
 
@@ -614,8 +645,8 @@ const pausarVariante = async (req, res, next) => {
     if (!variant || !variant.activo || variant.producto.businessId !== req.auth.businessId)
       return res.status(404).json({ message: 'Variante no encontrada.' });
     await variant.update({ pausado: req.body.pausado });
-    await require('../services/stockService').avisarLote(req.auth.businessId, [variant]);
-    res.json({ id: variant.id, pausado: variant.pausado });
+    const avisos = await avisarPausa(req.auth.businessId, [variant], variant.pausado);
+    res.json({ id: variant.id, pausado: variant.pausado, avisos });
   } catch (error) { next(error); }
 };
 
@@ -635,8 +666,8 @@ const pausarVariantes = async (req, res, next) => {
       attributes: ['id', 'sku'],
     });
     if (variantes.length) await ProductVariant.update({ pausado }, { where: { id: variantes.map((v) => v.id) } });
-    await require('../services/stockService').avisarLote(req.auth.businessId, variantes);
-    res.json({ pausado, cambiadas: variantes.length, ignoradas: new Set(variantIds).size - variantes.length });
+    const avisos = await avisarPausa(req.auth.businessId, variantes, pausado);
+    res.json({ pausado, cambiadas: variantes.length, ignoradas: new Set(variantIds).size - variantes.length, avisos });
   } catch (error) { next(error); }
 };
 

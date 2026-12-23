@@ -331,6 +331,7 @@ r.get('/integraciones/isuwaya/precios',              requireIntegracion('isuwaya
 r.get('/integraciones/isuwaya/catalogo',             requireIntegracion('isuwaya'), integracionesCtrl.catalogoTienda);
 r.get('/integraciones/isuwaya/locales',              requireIntegracion('isuwaya'), integracionesCtrl.localesPortal);
 r.get('/integraciones/isuwaya/stock',                requireIntegracion('isuwaya'), integracionesCtrl.stockPortal);
+r.get('/integraciones/isuwaya/pausados',             requireIntegracion('isuwaya'), integracionesCtrl.pausadosPortal);
 
 /*
  * ── La tienda minorista ───────────────────────────────────────────

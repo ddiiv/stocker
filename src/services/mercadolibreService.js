@@ -1599,6 +1599,25 @@ async function dejarEnCero(businessId, sku) {
 }
 
 /*
+ * La pausa manual sólo llega sola a las cuentas con la sincronización prendida (la cola de avisos y el barrido no
+ * miran las otras, y esa es la configuración de toda cuenta que no sea la primera). Lo que tengan publicado seguiría
+ * vendiendo: se les manda el 0 directo, como a la pausa por cuenta. Al reanudar no se repone: con la sincronización
+ * apagada ese stock lo maneja el dueño.
+ */
+async function dejarEnCeroSinSync(businessId, skus) {
+  const avisos = [];
+  const lista = (await cuentas.cuentasDelNegocio(businessId, { soloActivas: true })).filter((c) => c.syncActiva === false && c.refreshToken);
+  for (const cuenta of lista) {
+    try {
+      avisos.push(...await dejarEnCeroSkus(cuenta, skus, { nombrar: true }));
+    } catch (e) {
+      avisos.push(`OJO: no se pudo revisar la cuenta ${cuentas.nombreDe(cuenta)} de Mercado Libre (${sinDatos(e.message, 120)}). Pausá a mano lo que tenga esos SKU.`);
+    }
+  }
+  return avisos;
+}
+
+/*
  * Pone al día todas las cuentas del negocio, de a una y sin que nadie espere (la ruta ya contestó). Es lo que sigue
  * a un cambio de prioridad o de tipo: la cuenta que dejó de ser principal deja en 0 lo que ya no le toca y la nueva
  * principal publica lo suyo. Devuelve la promesa para las pruebas.
@@ -1620,7 +1639,7 @@ function marcarParaSync(businessId, sku) {
 
 module.exports = {
   quitarReclamadas, conservarVinculo, guardarVinculo, cuentaConectada,
-  dejarEnCero, dejarEnCeroSkus,
+  dejarEnCero, dejarEnCeroSkus, dejarEnCeroSinSync,
   // Las cuentas del negocio (ver mercadolibreCuentasService): todo lo que antes buscaba "la cuenta" las pide acá.
   cuentasDelNegocio: cuentas.cuentasDelNegocio, cuentaPrincipal: cuentas.cuentaPrincipal, cuentaDe: cuentas.cuentaDe,
   httpML,

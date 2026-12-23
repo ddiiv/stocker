@@ -306,7 +306,7 @@ function sinStock(mensaje) {
  *
  * @returns {Promise<{desconocidos: string[], deEvento: string[]}>}
  */
-async function resolverYApartar(pedido, items, t) {
+async function resolverYApartar(pedido, items, t, { frenarPausados = false } = {}) {
   /*
    * ── Resolver los SKU ─────────────────────────────────────────
    *
@@ -317,7 +317,7 @@ async function resolverYApartar(pedido, items, t) {
   const skus = [...new Set(items.map((i) => i.sku))];
   const variantes = await ProductVariant.findAll({
     where: { businessId: pedido.businessId, sku: skus },
-    include: [{ model: Product, as: 'producto', attributes: ['id', 'esFeria'], required: true }],
+    include: [{ model: Product, as: 'producto', attributes: ['id', 'esFeria', 'pausado'], required: true }],
     transaction: t,
   });
   const porSku = new Map(variantes.map((v) => [v.sku, v]));
@@ -355,6 +355,15 @@ async function resolverYApartar(pedido, items, t) {
   const faltantes = [];
   const repartos = [];
   for (const { item, variante } of aDescontar) {
+    /*
+     * Lo pausado a mano no se vende por internet. Sólo se frena en la tienda: la vidriera puede
+     * estar atrasada (hasta 10 min) y no sabe cobrar ni arrepentirse. Mercado Libre ya vendió y no
+     * se rechaza; el mostrador vende lo que hay en el estante.
+     */
+    if (frenarPausados && (variante.pausado || variante.producto?.pausado)) {
+      faltantes.push({ sku: item.sku, pide: item.cantidad, falta: item.cantidad });
+      continue;
+    }
     /*
      * Un pack se reparte por packs enteros, no por unidades.
      *
@@ -458,7 +467,9 @@ async function procesarUno(pedidoId) {
       where: { pedidoId: pedido.id }, transaction: t,
     });
 
-    const { desconocidos, deEvento } = await resolverYApartar(pedido, items, t);
+    const { desconocidos, deEvento } = await resolverYApartar(pedido, items, t, {
+      frenarPausados: pedido.plataforma === 'tienda',
+    });
 
     const avisos = [];
     if (desconocidos.length) {

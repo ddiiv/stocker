@@ -559,6 +559,8 @@ function armarVista({ productos, datos, parametros: params, modelo: elegido, pro
       const ox = otros ? otros.r.porVariante.get(v.sku) : null;
       const problemas = [];
       if (v.esPack) problemas.push(problema('ES_PACK', 'Es un pack: se publica a mano.'));
+      // Publicarla la crearía con una unidad fantasma que se podría vender antes de bajarla a 0.
+      if (v.pausada) problemas.push(problema('PAUSADA', 'Está pausada desde Stocker: reanudala para poder publicarla.'));
       if (!precio) problemas.push(problema('SIN_COSTO', params.revendedor
         ? 'No tiene precio mayorista cargado en Stocker (ni la variante ni el producto).'
         : 'No tiene costo cargado en Stocker (ni la variante ni el producto).'));
@@ -1105,7 +1107,7 @@ async function datosDeStocker(businessId, skus, cuenta = null) {
     const { color, talle } = ejesDe(v);
     datos.get(prod.skuAgrupador).variantes.push({
       sku: v.sku, color, talle, esPack: Boolean(v.esPack),
-      stock: cantidades.get(v.id)?.cantidad || 0, costo: reventa ? precios.precioMayorista(v, prod) : v.costo,
+      stock: cantidades.get(v.id)?.cantidad || 0, pausada: Boolean(cantidades.get(v.id)?.pausada), costo: reventa ? precios.precioMayorista(v, prod) : v.costo,
       // Para los productos que no son ropa: los ejes tal cual (ejesDe tomaría el primero como color) y el código de barras.
       ejes: fichasMl.ejesDeVariante(v), colorReal: fotosStocker.colorDe(v), codigoBarras: v.codigoBarras || null,
     });

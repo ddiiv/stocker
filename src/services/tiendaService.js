@@ -138,6 +138,9 @@ async function catalogo({ businessId, locales: deQueLocales = null, conPacks = f
        * leen `.cantidad` desde siempre; esto no lo hacía.
        */
       publicable: Number(cantidades.get(v.id)?.cantidad || 0),
+      // Pausada a mano (variante o producto). Sale de las columnas y no de las cantidades: sin locales online quedan vacías.
+      // El catálogo de WhatsApp la usa para sacarla del feed aunque el portal todavía no se haya enterado.
+      pausada: Boolean(v.pausado || p.pausado || cantidades.get(v.id)?.pausada),
       activo: v.activo !== false,
     });
   }

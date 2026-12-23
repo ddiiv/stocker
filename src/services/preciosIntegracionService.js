@@ -104,6 +104,24 @@ async function locales({ businessId }) {
   return { locales: filas.map((l) => ({ id: l.id, nombre: l.nombre, tipo: l.tipo })) };
 }
 
+/*
+ * SKUs pausados a mano (la variante o su producto), con o sin fila de stock en un local:
+ * el mayorista no mira stock, mira esto. Lo usa también la ruta que no pide local.
+ */
+async function pausadosDelNegocio(businessId) {
+  const productosPausados = new Set((await Product.findAll({ where: { businessId, pausado: true }, attributes: ['id'], raw: true })).map((p) => p.id));
+  const ids = [...productosPausados];
+  const filas = await ProductVariant.findAll({
+    where: { businessId, sku: { [Op.ne]: null }, [Op.or]: [{ pausado: true }, ...(ids.length ? [{ productId: ids }] : [])] },
+    attributes: ['sku'], raw: true,
+  });
+  return { productosPausados, skus: filas.map((v) => v.sku) };
+}
+
+async function pausadosPortal({ businessId }) {
+  return { pausados: (await pausadosDelNegocio(businessId)).skus, generadoEn: new Date() };
+}
+
 async function stockDelLocal({ businessId, local }) {
   const id = Number(local);
   if (!Number.isInteger(id) || id <= 0) throw Object.assign(new Error('Falta el local.'), { status: 400 });
@@ -125,15 +143,9 @@ async function stockDelLocal({ businessId, local }) {
   });
   const truncado = filas.length > TOPE;
   // Un producto pausado a mano se informa en 0, como en los demás canales.
-  const pausados = new Set((await Product.findAll({ where: { businessId, pausado: true }, attributes: ['id'], raw: true })).map((p) => p.id));
-  // SKUs pausados a mano (la variante o su producto), con o sin fila en este local: el mayorista no mira stock, mira esto.
-  const idsPausados = [...pausados];
-  const pausadas = await ProductVariant.findAll({
-    where: { businessId, sku: { [Op.ne]: null }, [Op.or]: [{ pausado: true }, ...(idsPausados.length ? [{ productId: idsPausados }] : [])] },
-    attributes: ['sku'], raw: true,
-  });
+  const { productosPausados: pausados, skus: pausadas } = await pausadosDelNegocio(businessId);
   return {
-    pausados: pausadas.map((v) => v.sku),
+    pausados: pausadas,
     stock: filas.slice(0, TOPE).map((f) => ({
       sku: f.variante.sku,
       cantidad: pausados.has(f.variante.productId) || f.variante.pausado ? 0 : Math.max(0, (Number(f.stock) || 0) - (Number(f.reservado) || 0)),
@@ -143,4 +155,4 @@ async function stockDelLocal({ businessId, local }) {
   };
 }
 
-module.exports = { precios, locales, stockDelLocal, TOPE };
+module.exports = { precios, locales, stockDelLocal, pausadosPortal, TOPE };

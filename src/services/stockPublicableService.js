@@ -9,7 +9,7 @@
  * números distintos del mismo estante.
  */
 
-const { Product, ProductVariant, VariantStock } = require('../models');
+const { Product, ProductVariant, VariantStock, PackComponente } = require('../models');
 const packService = require('./packService');
 const cuentasMl = require('./mercadolibreCuentasService');
 const { NO_ES_FERIA } = require('../utils/feria');
@@ -86,6 +86,20 @@ async function cantidadesPublicables(businessId, locales, variantes, { colchon =
     ? (await Product.findAll({ where: { id: idsProd, pausado: true }, attributes: ['id'], raw: true })).map((p) => p.id)
     : []);
 
+  /*
+   * Un pack que lleva una prenda pausada (la variante o su producto) se pausa también: se armaría con algo que ya no se
+   * vende. Sólo se corrige lo PUBLICADO; disponibleDePack y la reserva de packs ya vendidos no miran la pausa.
+   */
+  const packsPausados = new Set();
+  if (idsPacks.length) {
+    const filas = await PackComponente.findAll({ where: { packVariantId: idsPacks }, attributes: ['packVariantId', 'componenteVariantId'], raw: true });
+    const comps = filas.length
+      ? await ProductVariant.findAll({ where: { id: [...new Set(filas.map((f) => f.componenteVariantId))] }, attributes: ['id', 'pausado'], include: [{ model: Product, as: 'producto', attributes: ['pausado'] }] })
+      : [];
+    const pausadas = new Set(comps.filter((c) => c.pausado || c.producto?.pausado).map((c) => c.id));
+    for (const f of filas) if (pausadas.has(f.componenteVariantId)) packsPausados.add(f.packVariantId);
+  }
+
   const salida = new Map();
   for (const v of variantes) {
     const margen = Math.max(0, Math.trunc(Number(v.margenMl) || 0));
@@ -93,7 +107,7 @@ async function cantidadesPublicables(businessId, locales, variantes, { colchon =
     // despachar, y mandarlo a ML sería pedirle que ofrezca deuda.
     const hay = Math.max(0, disponible.get(v.id) || 0);
     // El colchón es de la cuenta (no de la variante): unidades que quedan para la cuenta principal.
-    const pausada = productosPausados.has(v.productId) || Boolean(v.pausado)
+    const pausada = productosPausados.has(v.productId) || Boolean(v.pausado) || packsPausados.has(v.id)
       || (Boolean(cuentaId) && String(v.pausadoEnMl || '').split(',').includes(`mercadolibre:${cuentaId}`));
     salida.set(v.id, { disponible: hay, margen, cantidad: pausada ? 0 : Math.max(0, hay - margen - colchon), pausada });
   }

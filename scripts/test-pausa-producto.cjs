@@ -9,7 +9,7 @@ require('dotenv').config({ path: __dirname + '/../.env' });
 const { Business, Product, ProductVariant, VariantStock } = require('../src/models');
 const { cantidadesPublicables, variantesPublicables } = require('../src/services/stockPublicableService');
 const { localesQueAbastecenOnline } = require('../src/services/stockService');
-const { stockDelLocal } = require('../src/services/preciosIntegracionService');
+const { stockDelLocal, pausadosPortal } = require('../src/services/preciosIntegracionService');
 
 let ok = 0, ko = 0;
 const chk = (t, c) => { if (c) { console.log(`  \x1b[32m✓\x1b[0m ${t}`); ok++; } else { console.log(`  \x1b[31m✗\x1b[0m ${t}`); ko++; } };
@@ -85,6 +85,24 @@ const chk = (t, c) => { if (c) { console.log(`  \x1b[32m✓\x1b[0m ${t}`); ok++;
   chk('masiva: lista vacía → 400', (await llamar({ variantIds: [], pausado: true })).status === 400);
   chk('masiva: ids no numéricos → 400', (await llamar({ variantIds: ['1; DROP'], pausado: true })).status === 400);
   chk('masiva: sin "pausado" → 400', (await llamar({ variantIds: dos })).status === 400);
+
+  // La ruta del mayorista que no pide local: lo pausado llega aunque no haya local elegido ni fila de stock.
+  const lista = async () => (await pausadosPortal({ businessId: b.id })).pausados;
+  const base = await lista();
+  chk('pausados sin local: sin pausas, ninguno de los de prueba', delProducto.every((v) => !base.includes(v.sku)));
+  try {
+    await Product.update({ pausado: true }, { where: { id: productoId } });
+    const l1 = await lista();
+    chk('pausados sin local: producto pausado trae todas sus variantes', delProducto.filter((v) => v.sku).every((v) => l1.includes(v.sku)));
+    await Product.update({ pausado: false }, { where: { id: productoId } });
+    await ProductVariant.update({ pausado: true }, { where: { id: conStock.id } });
+    const l2 = await lista();
+    chk('pausados sin local: variante pausada trae sólo la suya', l2.includes(conStock.sku) && !(hermana && l2.includes(hermana.sku)));
+  } finally {
+    await Product.update({ pausado: false }, { where: { id: productoId } });
+    await ProductVariant.update({ pausado: false }, { where: { id: conStock.id } });
+  }
+  chk('pausados sin local: reactivado vuelve a no estar', !(await lista()).includes(conStock.sku));
 
   console.log(`\nPasaron: ${ok}   Fallaron: ${ko}`);
   process.exit(ko ? 1 : 0);
