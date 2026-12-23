@@ -110,7 +110,11 @@ export default function ProductDetailPage() {
   async function alternarPausa() {
     const pausar = !group.pausado;
     if (pausar && !window.confirm("¿Pausar el producto? Sale con 0 en todos los canales hasta que lo reactives.")) return;
-    try { await pausarProducto(group.productId, pausar); await load(); }
+    try {
+      const r = await pausarProducto(group.productId, pausar);
+      if (r?.avisos?.length) window.alert(r.avisos.join("\n\n"));
+      await load();
+    }
     catch (e) { window.alert(mensajeDeError(e, "No se pudo cambiar la pausa.")); }
   }
 
@@ -146,14 +150,24 @@ export default function ProductDetailPage() {
   async function pausarSeleccion(pausar) {
     const ids = [...seleccion];
     if (pausar && !confirm(`¿Pausar ${ids.length} variante(s)?\n\nSalen con 0 en todos los canales aunque tengan stock, hasta que las reactives.`)) return;
-    try { await pausarVariantes(ids, pausar); setSeleccion(new Set()); load(); }
+    try {
+      // De a 500, que es el tope del back.
+      const avisos = [];
+      for (let i = 0; i < ids.length; i += 500) avisos.push(...((await pausarVariantes(ids.slice(i, i + 500), pausar))?.avisos || []));
+      if (avisos.length) alert([...new Set(avisos)].join("\n\n"));
+      setSeleccion(new Set()); load();
+    }
     catch (err) { alert(err.response?.data?.message || "No se pudo cambiar la pausa."); }
   }
 
   async function handlePausarVariante(variant) {
     const pausar = !variant.pausado;
     if (pausar && !confirm(`¿Pausar la variante ${variant.sku}?\n\nSale con 0 en todos los canales aunque tenga stock, hasta que la reactives. Usalo para lo que ya no se vende; si sólo falta stock, no hace falta.`)) return;
-    try { await pausarVariante(variant.id, pausar); load(); }
+    try {
+      const r = await pausarVariante(variant.id, pausar);
+      if (r?.avisos?.length) alert(r.avisos.join("\n\n"));
+      load();
+    }
     catch (err) { alert(err.response?.data?.message || "No se pudo cambiar la pausa."); }
   }
 
