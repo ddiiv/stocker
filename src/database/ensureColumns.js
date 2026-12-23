@@ -354,6 +354,8 @@ const COLUMNAS_ESPERADAS = {
     mlAccountIds: { type: DataTypes.TEXT, allowNull: true },
   },
   products: {
+    // Pausa manual del producto en todos los canales. Ver el modelo Product.
+    pausado:         { type: DataTypes.BOOLEAN, allowNull: true, defaultValue: false },
     // Producto de feria: se vende sin llevar inventario. Ver el modelo.
     esFeria:         { type: DataTypes.BOOLEAN, allowNull: true, defaultValue: false },
     origenProductId: { type: DataTypes.INTEGER, allowNull: true },

@@ -704,6 +704,7 @@ r.delete('/products/:id/fotos/:fotoId',                    requireAuth, requireP
 r.get   ('/products/:id',                                 requireAuth, requirePermission('stock','ver'),    productCtrl.getProduct);
 r.post  ('/products',                                     requireAuth, requirePermission('stock','editar'), productCtrl.createProduct);
 r.put   ('/products/:id',                                 requireAuth, requirePermission('stock','editar'), productCtrl.updateProduct);
+r.put   ('/products/:id/pausa',                           requireAuth, requirePermission('stock','editar'), productCtrl.pausarProducto);
 r.delete('/products/:id',                                 requireAuth, requirePermission('stock','editar'), productCtrl.deleteProduct);
 r.post  ('/products/:id/otra-tela',                       requireAuth, requirePermission('stock','editar'), productCtrl.crearOtraTela);
 r.post  ('/products/:id/variants',                        requireAuth, requirePermission('stock','editar'), productCtrl.addVariant);

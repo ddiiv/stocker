@@ -120,14 +120,16 @@ async function stockDelLocal({ businessId, local }) {
   const filas = await VariantStock.findAll({
     where: { businessId, locationId: id },
     attributes: ['productVariantId', 'stock', 'reservado'],
-    include: [{ model: ProductVariant, as: 'variante', attributes: ['sku'], required: true, where: { sku: { [Op.ne]: null } } }],
+    include: [{ model: ProductVariant, as: 'variante', attributes: ['sku', 'productId'], required: true, where: { sku: { [Op.ne]: null } } }],
     limit: TOPE + 1,
   });
   const truncado = filas.length > TOPE;
+  // Un producto pausado a mano se informa en 0, como en los demás canales.
+  const pausados = new Set((await Product.findAll({ where: { businessId, pausado: true }, attributes: ['id'], raw: true })).map((p) => p.id));
   return {
     stock: filas.slice(0, TOPE).map((f) => ({
       sku: f.variante.sku,
-      cantidad: Math.max(0, (Number(f.stock) || 0) - (Number(f.reservado) || 0)),
+      cantidad: pausados.has(f.variante.productId) ? 0 : Math.max(0, (Number(f.stock) || 0) - (Number(f.reservado) || 0)),
     })),
     truncado,
     generadoEn: new Date(),

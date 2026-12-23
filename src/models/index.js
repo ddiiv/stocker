@@ -1471,6 +1471,8 @@ const Product = db.define('Product', {
    */
   tela:               { type: DataTypes.STRING(60), allowNull: true },
   activo:             { type: DataTypes.BOOLEAN, defaultValue: true },
+  // Pausa manual: todas sus variantes salen con 0 en todos los canales (ML, tienda, mayorista, WhatsApp) hasta reactivarla.
+  pausado:            { type: DataTypes.BOOLEAN, allowNull: true, defaultValue: false },
   fechaActualizacion: { type: DataTypes.DATE, defaultValue: DataTypes.NOW },
   /*
    * Producto de feria: se vende sin llevar inventario.
