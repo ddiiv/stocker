@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { ArrowLeft, Plus, Trash2 } from "lucide-react";
-import { fetchProductGroups, adjustVariantStock, createVariant, deleteVariant, updateVariant, fetchVariantesPorLocal } from "../services/productService";
+import { fetchProductGroups, adjustVariantStock, createVariant, deleteVariant, updateVariant, fetchVariantesPorLocal, pausarProducto } from "../services/productService";
 import { mensajeDeError } from "../utils/errores";
 import { suggestSku, skuDisponible } from "../services/skuService";
 import { ordenarVariantes, CRITERIOS } from "../utils/ordenVariantes";
@@ -21,7 +21,7 @@ import { formatCurrency } from "../utils/formatters";
 import EanDeVariante from "../components/products/EanDeVariante";
 import FotosProducto from "../components/products/FotosProducto";
 import CuentasMlProducto from "../components/products/CuentasMlProducto";
-import { Shirt, Boxes, History, PencilLine, Check, X, Wand2, Loader2, Tag, ListPlus, Store, MapPin, LayoutGrid } from "lucide-react";
+import { Pause, Play, Shirt, Boxes, History, PencilLine, Check, X, Wand2, Loader2, Tag, ListPlus, Store, MapPin, LayoutGrid } from "lucide-react";
 
 export default function ProductDetailPage() {
   /*
@@ -105,6 +105,13 @@ export default function ProductDetailPage() {
   }
 
   useEffect(() => { load(); }, [skuAgrupador]);
+
+  async function alternarPausa() {
+    const pausar = !group.pausado;
+    if (pausar && !window.confirm("¿Pausar el producto? Sale con 0 en todos los canales hasta que lo reactives.")) return;
+    try { await pausarProducto(group.productId, pausar); await load(); }
+    catch (e) { window.alert(mensajeDeError(e, "No se pudo cambiar la pausa.")); }
+  }
 
   async function handleAdjustStock(variant, tipo, cantidad, motivo) {
     // El error se propaga a propósito: la fila lo muestra al lado del campo.
@@ -218,6 +225,9 @@ export default function ProductDetailPage() {
                 <ListPlus size={15} /> {cargaRapida ? "Salir de carga rápida" : "Cargar stock"}
               </button>
               <button className="btn-ghost" onClick={() => setEditOpen(true)}><PencilLine size={15} /> Editar producto</button>
+              <button className="btn-ghost" onClick={alternarPausa} title="Pausado, el producto sale con 0 en Mercado Libre, la tienda, el mayorista y WhatsApp hasta que lo reactives">
+                {group?.pausado ? <Play size={15} /> : <Pause size={15} />} {group?.pausado ? "Reactivar producto" : "Pausar producto"}
+              </button>
               <button className="btn-ghost" onClick={() => setOtraTelaOpen(true)} title="Crea este mismo producto en otra tela, con su propio stock y publicación">
                 <Shirt size={15} /> Crear versión en otra tela
               </button>

@@ -53,6 +53,7 @@ function groupBySkuAgrupador(products) {
         skuAgrupador: key,
         // Para el producto que todavía no tiene variantes: sin esto no hay de dónde sacar su id.
         productId: p.id,
+        pausado: Boolean(p.pausado),
         title: p.titulo,
         modelo: p.modelo,
         // La descripción viaja porque el formulario de edición la precarga: sin
@@ -147,6 +148,11 @@ export async function createProduct(payload) {
 
 export async function updateProduct(id, payload) {
   const { data } = await http.put(`/products/${id}`, payload);
+  return data;
+}
+
+export async function pausarProducto(id, pausado) {
+  const { data } = await http.put(`/products/${id}/pausa`, { pausado });
   return data;
 }
 
