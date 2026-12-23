@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { ArrowLeft, Plus, Trash2 } from "lucide-react";
-import { fetchProductGroups, adjustVariantStock, createVariant, deleteVariant, updateVariant, fetchVariantesPorLocal, pausarProducto } from "../services/productService";
+import { fetchProductGroups, adjustVariantStock, createVariant, deleteVariant, updateVariant, fetchVariantesPorLocal, pausarProducto, pausarVariante } from "../services/productService";
 import { mensajeDeError } from "../utils/errores";
 import { suggestSku, skuDisponible } from "../services/skuService";
 import { ordenarVariantes, CRITERIOS } from "../utils/ordenVariantes";
@@ -136,6 +136,13 @@ export default function ProductDetailPage() {
     if (!productId) throw new Error("Este producto no tiene una variante de referencia.");
     await createVariant(productId, values);
     await load();
+  }
+
+  async function handlePausarVariante(variant) {
+    const pausar = !variant.pausado;
+    if (pausar && !confirm(`¿Pausar la variante ${variant.sku}?\n\nSale con 0 en todos los canales aunque tenga stock, hasta que la reactives. Usalo para lo que ya no se vende; si sólo falta stock, no hace falta.`)) return;
+    try { await pausarVariante(variant.id, pausar); load(); }
+    catch (err) { alert(err.response?.data?.message || "No se pudo cambiar la pausa."); }
   }
 
   async function handleDeleteVariant(variant) {
@@ -365,7 +372,7 @@ export default function ProductDetailPage() {
           <tbody>
             {ordenarVariantes(group.variants, orden).map((v) => (
               <VariantEditRow key={v.id} variant={v}
-                onAdjust={handleAdjustStock} onDelete={handleDeleteVariant}
+                onAdjust={handleAdjustStock} onDelete={handleDeleteVariant} onPausar={handlePausarVariante}
                 agrupador={group.skuAgrupador} onSaved={load}
                 locales={locales} localesVisibles={localesVisibles}
                 stockLocal={stockDe.get(v.id)}
@@ -483,7 +490,7 @@ function CeldaSku({ variant, agrupador, onSaved }) {
   );
 }
 
-function VariantEditRow({ variant, onAdjust, onDelete, agrupador, onSaved, locales = [], localesVisibles = [], stockLocal = [], localElegido, puedeEditar = true }) {
+function VariantEditRow({ variant, onAdjust, onDelete, onPausar, agrupador, onSaved, locales = [], localesVisibles = [], stockLocal = [], localElegido, puedeEditar = true }) {
   const [form, setForm] = useState({ tipo: "ingreso", cantidad: 1, motivo: "" });
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -532,6 +539,7 @@ function VariantEditRow({ variant, onAdjust, onDelete, agrupador, onSaved, local
         {puedeEditar
           ? <CeldaSku variant={variant} agrupador={agrupador} onSaved={onSaved} />
           : <span className="tag-chip">{variant.sku}</span>}
+        {variant.pausado && <span className="tag-chip ml-1.5" title="Pausada a mano: sale con 0 en todos los canales">Pausada</span>}
         <EanDeVariante id={variant.id} codigoBarras={variant.codigoBarras} />
       </td>
       <td className="px-4 py-3 text-ink-700">{variant.variante1Nombre && <><span className="text-ink-400 text-xs">{variant.variante1Nombre}:</span> {variant.variante1Valor}</>}</td>
@@ -594,6 +602,10 @@ function VariantEditRow({ variant, onAdjust, onDelete, agrupador, onSaved, local
               disabled={locales.length > 1 && !localElegido}
               title={locales.length > 1 && !localElegido ? "Elegí primero en qué local" : "Ajustar stock"}>
               <PencilLine size={13} /> Ajustar stock
+            </button>
+            <button className="btn-ghost px-2 py-1.5 text-xs" onClick={() => onPausar(variant)}
+              title={variant.pausado ? "Reactivar: vuelve a publicarse con su stock" : "Pausar: sale con 0 en todos los canales aunque tenga stock"}>
+              {variant.pausado ? <><Play size={13} /> Reactivar</> : <><Pause size={13} /> Pausar</>}
             </button>
             <button className="btn-ghost px-2 py-1.5 text-xs text-brick-500" title="Eliminar variante" onClick={() => onDelete(variant)}><Trash2 size={13} /></button>
             </>)}

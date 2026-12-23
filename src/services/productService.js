@@ -84,6 +84,7 @@ function groupBySkuAgrupador(products) {
       sincronizadoEn: v.sincronizadoEn || null,
       // Las cuentas de ML donde está pausada desde Stocker, con el mismo formato que sincronizadoCon.
       pausadoEnMl: v.pausadoEnMl || null,
+      pausado: Boolean(v.pausado),
       /*
        * El precio de la variante si lo tiene; si no, el del producto.
        *
@@ -153,6 +154,11 @@ export async function updateProduct(id, payload) {
 
 export async function pausarProducto(id, pausado) {
   const { data } = await http.put(`/products/${id}/pausa`, { pausado });
+  return data;
+}
+
+export async function pausarVariante(id, pausado) {
+  const { data } = await http.put(`/products/variants/${id}/pausa`, { pausado });
   return data;
 }
 
