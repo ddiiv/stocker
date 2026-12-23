@@ -34,6 +34,7 @@ const arcaConfigCtrl = require('../controllers/arcaConfigController');
 const variantTypeCtrl = require('../controllers/variantTypeController');
 const telaCtrl = require('../controllers/telaController');
 const fotoCtrl = require('../controllers/fotoController');
+const videoCtrl = require('../controllers/videoController');
 const skuCtrl = require('../controllers/skuController');
 const packCtrl = require('../controllers/packController');
 const businessCuitCtrl = require('../controllers/businessCuitController');
@@ -701,6 +702,10 @@ r.post  ('/products/:id/fotos',                            requireAuth, requireP
 r.put   ('/products/:id/fotos/orden',                      requireAuth, requirePermission('stock','editar'), requireFeature(FOTOS_FEATURES), fotoCtrl.ordenar);
 r.patch ('/products/:id/fotos/:fotoId',                    requireAuth, requirePermission('stock','editar'), requireFeature(FOTOS_FEATURES), fotoCtrl.cambiar);
 r.delete('/products/:id/fotos/:fotoId',                    requireAuth, requirePermission('stock','editar'), fotoCtrl.borrar);
+r.get   ('/products/:id/video',                             requireAuth, requirePermission('stock','ver'),    videoCtrl.ver);
+r.post  ('/products/:id/video',                             requireAuth, requirePermission('stock','editar'), subidaFotosLimiter, videoCtrl.recibirVideo, videoCtrl.subir);
+r.delete('/products/:id/video',                             requireAuth, requirePermission('stock','editar'), videoCtrl.borrar);
+r.post  ('/products/:id/video/mercadolibre',                requireAuth, requirePermission('integraciones','editar'), subidaFotosLimiter, videoCtrl.enviarAMl);
 r.get   ('/products/:id',                                 requireAuth, requirePermission('stock','ver'),    productCtrl.getProduct);
 r.post  ('/products',                                     requireAuth, requirePermission('stock','editar'), productCtrl.createProduct);
 r.put   ('/products/:id',                                 requireAuth, requirePermission('stock','editar'), productCtrl.updateProduct);

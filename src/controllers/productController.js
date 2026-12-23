@@ -1,6 +1,6 @@
 const { Op, fn, col, where: dondeSql } = require('sequelize');
 const sequelize = require('../config/database');
-const { Business, Tela, Product, ProductVariant, StockMovement, Employee, BusinessLocation, VariantStock, PrecioCambio, PrecioCambioDetalle } = require('../models');
+const { Business, Tela, Product, ProductVariant, StockMovement, Employee, BusinessLocation, VariantStock, PrecioCambio, PrecioCambioDetalle, ProductVideo } = require('../models');
 const { NO_ES_FERIA } = require('../utils/feria');
 const { NO_ES_PACK, productoNoEsPack } = require('../utils/packs');
 const { ilikeOperator, citar } = require('../utils/sqlHelpers');
@@ -728,6 +728,7 @@ const deleteProduct = async (req, res, next) => {
     await sequelize.transaction(async (transaction) => {
       await liberarCodigos({ producto: product }, transaction);
       await product.update({ activo: false }, { transaction });
+      await ProductVideo.destroy({ where: { businessId: req.auth.businessId, productId: product.id }, transaction });
     });
     // La tienda (isu) se entera ya de que sus variantes dejaron de existir, sin esperar su revisión.
     await stockService.avisarLote(req.auth.businessId, variantes.map((v) => ({ id: v.id })));

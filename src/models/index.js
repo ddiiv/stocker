@@ -1015,6 +1015,18 @@ const FotoArchivo = db.define('FotoArchivo', {
   datos:   { type: DataTypes.BLOB('long'), allowNull: false },
 }, { tableName: 'foto_archivos' });
 
+// ─── ProductVideo (un video corto por producto, para subir a Mercado Libre) ─────────
+// El archivo va en la base (como las fotos sin R2): tope por video y por negocio en videoService. Sin asociaciones.
+// La crea `sync` (tabla nueva).
+const ProductVideo = db.define('ProductVideo', {
+  id:         { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
+  businessId: { type: DataTypes.INTEGER, allowNull: false },
+  productId:  { type: DataTypes.INTEGER, allowNull: false },
+  bytes:      { type: DataTypes.INTEGER, allowNull: false },
+  segundos:   { type: DataTypes.FLOAT },                    // null si no se pudo leer del archivo
+  datos:      { type: DataTypes.BLOB('long'), allowNull: false },
+}, { tableName: 'product_videos', indexes: [{ unique: true, fields: ['businessId', 'productId'] }] });
+
 // ─── ProductFoto (fotos de producto cargadas en Stocker) ─────────
 // Van por el producto padre (cada tela tiene las suyas). `clave` es al azar y sin ids: la URL de la foto es
 // pública. Cada foto son 4 archivos en el almacén (ver almacenFotos). Sin asociaciones: se filtra por businessId.
@@ -2768,7 +2780,7 @@ module.exports = {
   ArcaIntento,
   MercadoLibreAccount,
   ProductoCuentaMl,
-  MercadoLibreLink, MercadoLibreGuia, MercadoLibreFicha, MercadoLibreFoto, ProductFoto, FotoArchivo, MercadoLibreMensaje, MercadoLibreReclamo,
+  MercadoLibreLink, MercadoLibreGuia, MercadoLibreFicha, MercadoLibreFoto, ProductFoto, ProductVideo, FotoArchivo, MercadoLibreMensaje, MercadoLibreReclamo,
   PedidoPlataforma, PedidoPlataformaItem, PlataformaCobro,
   Role, Employee, EmployeeSession, SesionCuenta, PasswordResetCode, AccountChangeCode, Client,
   Product, ProductVariant, StockMovement, PrecioCambio, PrecioCambioDetalle,
