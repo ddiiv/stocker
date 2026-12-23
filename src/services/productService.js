@@ -157,6 +157,11 @@ export async function pausarProducto(id, pausado) {
   return data;
 }
 
+export async function pausarVariantes(variantIds, pausado) {
+  const { data } = await http.put("/products/variants/pausa", { variantIds, pausado });
+  return data;
+}
+
 export async function pausarVariante(id, pausado) {
   const { data } = await http.put(`/products/variants/${id}/pausa`, { pausado });
   return data;

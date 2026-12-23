@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { ArrowLeft, Plus, Trash2 } from "lucide-react";
-import { fetchProductGroups, adjustVariantStock, createVariant, deleteVariant, updateVariant, fetchVariantesPorLocal, pausarProducto, pausarVariante } from "../services/productService";
+import { fetchProductGroups, adjustVariantStock, createVariant, deleteVariant, updateVariant, fetchVariantesPorLocal, pausarProducto, pausarVariante, pausarVariantes } from "../services/productService";
 import { mensajeDeError } from "../utils/errores";
 import { suggestSku, skuDisponible } from "../services/skuService";
 import { ordenarVariantes, CRITERIOS } from "../utils/ordenVariantes";
@@ -137,6 +137,17 @@ export default function ProductDetailPage() {
     if (!productId) throw new Error("Este producto no tiene una variante de referencia.");
     await createVariant(productId, values);
     await load();
+  }
+
+  // Varias variantes de una (casillas de la tabla): hoy, pausar o reactivar.
+  const [seleccion, setSeleccion] = useState(() => new Set());
+  useEffect(() => { setSeleccion(new Set()); }, [skuAgrupador]);
+  const alternarSeleccion = (id) => setSeleccion((a) => { const n = new Set(a); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  async function pausarSeleccion(pausar) {
+    const ids = [...seleccion];
+    if (pausar && !confirm(`¿Pausar ${ids.length} variante(s)?\n\nSalen con 0 en todos los canales aunque tengan stock, hasta que las reactives.`)) return;
+    try { await pausarVariantes(ids, pausar); setSeleccion(new Set()); load(); }
+    catch (err) { alert(err.response?.data?.message || "No se pudo cambiar la pausa."); }
   }
 
   async function handlePausarVariante(variant) {
@@ -343,10 +354,26 @@ export default function ProductDetailPage() {
         </GrupoFiltro>
       </div>
 
+      {puedeEditar && seleccion.size > 0 && (
+        <div className="card mb-3 flex flex-wrap items-center gap-2 px-4 py-2 text-sm">
+          <span className="font-medium">{seleccion.size} seleccionada(s)</span>
+          <button className="btn-ghost" onClick={() => pausarSeleccion(true)}><Pause size={14} /> Pausar</button>
+          <button className="btn-ghost" onClick={() => pausarSeleccion(false)}><Play size={14} /> Reactivar</button>
+          <button className="btn-ghost" onClick={() => setSeleccion(new Set())}>Limpiar</button>
+        </div>
+      )}
+
       <div className="card overflow-x-auto p-0">
         <table className="w-full min-w-[900px] text-sm">
           <thead>
             <tr className="border-b border-line bg-paper-100 text-left text-xs uppercase tracking-wide text-ink-600">
+              {puedeEditar && (
+                <th className="w-8 px-3 py-3">
+                  <input type="checkbox" aria-label="Seleccionar todas las variantes"
+                    checked={group.variants.length > 0 && seleccion.size === group.variants.length}
+                    onChange={(e) => setSeleccion(e.target.checked ? new Set(group.variants.map((v) => v.id)) : new Set())} />
+                </th>
+              )}
               <th className="px-4 py-3 font-medium">SKU</th>
               <th className="px-4 py-3 font-medium">Dim 1</th>
               <th className="px-4 py-3 font-medium">Dim 2</th>
@@ -377,6 +404,7 @@ export default function ProductDetailPage() {
               <VariantEditRow key={v.id} variant={v}
                 onAdjust={handleAdjustStock} onDelete={handleDeleteVariant} onPausar={handlePausarVariante}
                 agrupador={group.skuAgrupador} onSaved={load}
+                seleccionada={seleccion.has(v.id)} onSeleccionar={alternarSeleccion}
                 locales={locales} localesVisibles={localesVisibles}
                 stockLocal={stockDe.get(v.id)}
                 localElegido={localAjuste} puedeEditar={puedeEditar} />
@@ -493,7 +521,7 @@ function CeldaSku({ variant, agrupador, onSaved }) {
   );
 }
 
-function VariantEditRow({ variant, onAdjust, onDelete, onPausar, agrupador, onSaved, locales = [], localesVisibles = [], stockLocal = [], localElegido, puedeEditar = true }) {
+function VariantEditRow({ variant, seleccionada, onSeleccionar, onAdjust, onDelete, onPausar, agrupador, onSaved, locales = [], localesVisibles = [], stockLocal = [], localElegido, puedeEditar = true }) {
   const [form, setForm] = useState({ tipo: "ingreso", cantidad: 1, motivo: "" });
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -537,6 +565,11 @@ function VariantEditRow({ variant, onAdjust, onDelete, onPausar, agrupador, onSa
 
   return (
     <tr className="border-b border-line last:border-0">
+      {puedeEditar && (
+        <td className="w-8 px-3 py-3">
+          <input type="checkbox" aria-label={`Seleccionar ${variant.sku}`} checked={!!seleccionada} onChange={() => onSeleccionar(variant.id)} />
+        </td>
+      )}
       {/* Sin cortar: un SKU partido en tres renglones no se lee, y con el EAN debajo es peor. */}
       <td className="whitespace-nowrap px-3 py-3">
         {puedeEditar
