@@ -37,6 +37,7 @@ const chk = (t, c) => { if (c) { console.log(`  \x1b[32m✓\x1b[0m ${t}`); ok++;
     const mayorista = await stockDelLocal({ businessId: b.id, local: fila.locationId });
     const item = mayorista.stock.find((s) => s.sku === conStock.sku);
     chk('pausado: el stock del mayorista también sale en 0', item && item.cantidad === 0);
+    chk('pausado: el mayorista recibe sus SKUs como pausados', delProducto.every((v) => !v.sku || mayorista.pausados.includes(v.sku)));
   } finally {
     await Product.update({ pausado: false }, { where: { id: productoId } });
   }
@@ -54,6 +55,7 @@ const chk = (t, c) => { if (c) { console.log(`  \x1b[32m✓\x1b[0m ${t}`); ok++;
     const fila2 = await VariantStock.findOne({ where: { productVariantId: conStock.id, locationId: locales.map((l) => l.id) } });
     const may2 = await stockDelLocal({ businessId: b.id, local: fila2.locationId });
     chk('variante pausada: el mayorista también la ve en 0', may2.stock.find((s) => s.sku === conStock.sku)?.cantidad === 0);
+    chk('variante pausada: el mayorista recibe sólo su SKU como pausado', may2.pausados.includes(conStock.sku) && !(hermana && may2.pausados.includes(hermana.sku)));
   } finally {
     await ProductVariant.update({ pausado: false }, { where: { id: conStock.id } });
   }

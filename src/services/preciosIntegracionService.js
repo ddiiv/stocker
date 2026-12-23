@@ -126,7 +126,14 @@ async function stockDelLocal({ businessId, local }) {
   const truncado = filas.length > TOPE;
   // Un producto pausado a mano se informa en 0, como en los demás canales.
   const pausados = new Set((await Product.findAll({ where: { businessId, pausado: true }, attributes: ['id'], raw: true })).map((p) => p.id));
+  // SKUs pausados a mano (la variante o su producto), con o sin fila en este local: el mayorista no mira stock, mira esto.
+  const idsPausados = [...pausados];
+  const pausadas = await ProductVariant.findAll({
+    where: { businessId, sku: { [Op.ne]: null }, [Op.or]: [{ pausado: true }, ...(idsPausados.length ? [{ productId: idsPausados }] : [])] },
+    attributes: ['sku'], raw: true,
+  });
   return {
+    pausados: pausadas.map((v) => v.sku),
     stock: filas.slice(0, TOPE).map((f) => ({
       sku: f.variante.sku,
       cantidad: pausados.has(f.variante.productId) || f.variante.pausado ? 0 : Math.max(0, (Number(f.stock) || 0) - (Number(f.reservado) || 0)),
