@@ -20,6 +20,7 @@ import CeldaMargenMl from "../components/products/CeldaMargenMl";
 import { formatCurrency } from "../utils/formatters";
 import EanDeVariante from "../components/products/EanDeVariante";
 import FotosProducto from "../components/products/FotosProducto";
+import VideoProducto from "../components/products/VideoProducto";
 import CuentasMlProducto from "../components/products/CuentasMlProducto";
 import { Pause, Play, Shirt, Boxes, History, PencilLine, Check, X, Wand2, Loader2, Tag, ListPlus, Store, MapPin, LayoutGrid } from "lucide-react";
 
@@ -283,6 +284,8 @@ export default function ProductDetailPage() {
           titulo={fotoProductIds.length > 1 ? `Fotos (producto ${id})` : "Fotos"}
         />
       ))}
+
+      {fotoProductIds.map((id) => <VideoProducto key={id} productId={id} puedeEditar={puedeEditar} />)}
 
       {/* En qué cuentas de Mercado Libre se publica: sólo aparece con 2 o más conectadas. */}
       {fotoProductIds.map((id) => <CuentasMlProducto key={id} productId={id} />)}

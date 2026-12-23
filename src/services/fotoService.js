@@ -50,3 +50,26 @@ export function fotosDeGrupo(g, porProducto) {
   const res = [...ids].map((id) => porProducto[id]).filter((x) => x?.cantidad > 0);
   return { total: res.reduce((n, x) => n + x.cantidad, 0), miniatura: res[0]?.miniatura || null };
 }
+
+// Un video corto por producto, para subirlo como clip a Mercado Libre.
+export async function verVideo(productId) {
+  const { data } = await http.get(`/products/${productId}/video`);
+  return data;
+}
+export async function subirVideo(productId, file) {
+  const formData = new FormData();
+  formData.append("video", file);
+  const { data } = await http.post(`/products/${productId}/video`, formData, {
+    headers: { "Content-Type": "multipart/form-data" },
+    timeout: 300000, // 30 MB por una conexión lenta
+  });
+  return data;
+}
+export async function borrarVideo(productId) {
+  const { data } = await http.delete(`/products/${productId}/video`);
+  return data;
+}
+export async function enviarVideoAMl(productId) {
+  const { data } = await http.post(`/products/${productId}/video/mercadolibre`, null, { timeout: 300000 });
+  return data;
+}
