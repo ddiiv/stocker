@@ -404,7 +404,7 @@ export default function ProductDetailPage() {
               <VariantEditRow key={v.id} variant={v}
                 onAdjust={handleAdjustStock} onDelete={handleDeleteVariant} onPausar={handlePausarVariante}
                 agrupador={group.skuAgrupador} onSaved={load}
-                seleccionada={seleccion.has(v.id)} onSeleccionar={alternarSeleccion}
+                seleccionada={seleccion.has(v.id)} onSeleccionar={alternarSeleccion} productoPausado={!!group.pausado && v.productId === group.productId}
                 locales={locales} localesVisibles={localesVisibles}
                 stockLocal={stockDe.get(v.id)}
                 localElegido={localAjuste} puedeEditar={puedeEditar} />
@@ -521,7 +521,7 @@ function CeldaSku({ variant, agrupador, onSaved }) {
   );
 }
 
-function VariantEditRow({ variant, seleccionada, onSeleccionar, onAdjust, onDelete, onPausar, agrupador, onSaved, locales = [], localesVisibles = [], stockLocal = [], localElegido, puedeEditar = true }) {
+function VariantEditRow({ variant, productoPausado, seleccionada, onSeleccionar, onAdjust, onDelete, onPausar, agrupador, onSaved, locales = [], localesVisibles = [], stockLocal = [], localElegido, puedeEditar = true }) {
   const [form, setForm] = useState({ tipo: "ingreso", cantidad: 1, motivo: "" });
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -576,6 +576,7 @@ function VariantEditRow({ variant, seleccionada, onSeleccionar, onAdjust, onDele
           ? <CeldaSku variant={variant} agrupador={agrupador} onSaved={onSaved} />
           : <span className="tag-chip">{variant.sku}</span>}
         {variant.pausado && <span className="tag-chip ml-1.5" title="Pausada a mano: sale con 0 en todos los canales">Pausada</span>}
+        {!variant.pausado && productoPausado && <span className="tag-chip ml-1.5" title="El producto está pausado: sale con 0 en todos los canales. Se reactiva desde 'Reactivar producto'">Producto pausado</span>}
         <EanDeVariante id={variant.id} codigoBarras={variant.codigoBarras} />
       </td>
       <td className="px-4 py-3 text-ink-700">{variant.variante1Nombre && <><span className="text-ink-400 text-xs">{variant.variante1Nombre}:</span> {variant.variante1Valor}</>}</td>
