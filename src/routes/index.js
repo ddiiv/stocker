@@ -712,6 +712,9 @@ r.post  ('/products',                                     requireAuth, requirePe
 r.put   ('/products/:id',                                 requireAuth, requirePermission('stock','editar'), productCtrl.updateProduct);
 // Antes de '/products/:id/pausa': si no, 'variants' entraría como :id.
 r.put   ('/products/variants/pausa',                        requireAuth, requirePermission('stock','editar'), productCtrl.pausarVariantes);
+// Antes de '/products/variants/:variantId': 'masivo' entraría como :variantId.
+r.put   ('/products/variants/masivo',                       requireAuth, requirePermission('stock','editar'), productCtrl.editarVariantesMasivo);
+r.post  ('/products/variants/eliminar',                     requireAuth, requirePermission('stock','editar'), productCtrl.eliminarVariantes);
 r.put   ('/products/:id/pausa',                           requireAuth, requirePermission('stock','editar'), productCtrl.pausarProducto);
 r.delete('/products/:id',                                 requireAuth, requirePermission('stock','editar'), productCtrl.deleteProduct);
 r.post  ('/products/:id/otra-tela',                       requireAuth, requirePermission('stock','editar'), productCtrl.crearOtraTela);

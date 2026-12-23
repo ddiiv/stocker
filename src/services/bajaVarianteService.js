@@ -15,8 +15,8 @@ const { log } = require('../utils/logger');
 
 const ESPERA_ML_MS = 20_000;
 
-/** `variant` viene con su producto. Devuelve { apartadas, avisos }. */
-async function darDeBaja(variant, { businessId, employeeId = null }) {
+/** La baja en la base, en una transacción. `variant` viene con su producto. Devuelve las unidades apartadas que conserva. */
+async function bajaEnBase(variant, { businessId, employeeId = null }) {
   const sku = variant.sku;
   let apartadas = 0;
   await sequelize.transaction(async (t) => {
@@ -46,15 +46,52 @@ async function darDeBaja(variant, { businessId, employeeId = null }) {
       sincronizadoCon: null, sincronizadoEn: null, pausadoEnMl: null,
     }, { transaction: t });
   });
+  return apartadas;
+}
+
+const avisoApartadas = (n) => `Tenía ${n} unidad(es) apartada(s) para pedidos online: el pedido sigue en Envíos del Día para despacharlo o cancelarlo.`;
+
+/** `variant` viene con su producto. Devuelve { apartadas, avisos }. */
+async function darDeBaja(variant, { businessId, employeeId = null }) {
+  const sku = variant.sku;
+  const apartadas = await bajaEnBase(variant, { businessId, employeeId });
 
   // Sin importar si había stock que mover: la tienda (isu) tiene que enterarse ya y no en su próxima revisión.
   await stockService.avisarCambioDeStock(businessId, variant.id);
 
   const avisos = [];
-  if (apartadas) avisos.push(`Tenía ${apartadas} unidad(es) apartada(s) para pedidos online: el pedido sigue en Envíos del Día para despacharlo o cancelarlo.`);
+  if (apartadas) avisos.push(avisoApartadas(apartadas));
   // Ya no está en Stocker, así que la sincronización no la va a tocar más: el cero se manda ahora.
   avisos.push(...await cerosEnMl(businessId, sku));
   return { apartadas, avisos };
+}
+
+/*
+ * Varias bajas de una: una transacción por variante (la que está en un pack no frena a las demás) y, al final, UN aviso
+ * a los canales y UN recorrido de ML para todo el lote. `darDeBaja` en bucle listaría la cuenta de ML una vez por variante.
+ */
+async function darDeBajaLote(variantes, { businessId, employeeId = null }) {
+  const hechas = [];
+  const fallidas = [];
+  let apartadas = 0;
+  // Los packs primero: si el componente sale antes, la baja del pack lo encontraría en uso.
+  for (const v of [...variantes].sort((a, b) => Number(b.esPack) - Number(a.esPack))) {
+    const sku = v.sku; // la baja se lo cambia, y es con éste que está publicado en ML
+    try {
+      apartadas += await bajaEnBase(v, { businessId, employeeId });
+      hechas.push({ id: v.id, sku });
+    } catch (e) {
+      if (!e.status) log.error('baja-variante', 'falló una baja del lote', { businessId, variantId: v.id, motivo: e.message?.slice(0, 200) });
+      fallidas.push({ variantId: v.id, sku, motivo: e.status ? e.message : 'No se pudo eliminar.' });
+    }
+  }
+  // Sin sku: ese SKU ya no existe (la baja lo cambió) y a ML se le avisa con el cero de abajo.
+  await stockService.avisarLote(businessId, hechas.map(({ id }) => ({ id })));
+  const avisos = [];
+  if (apartadas) avisos.push(avisoApartadas(apartadas));
+  const skus = hechas.map((h) => h.sku).filter(Boolean);
+  if (skus.length) avisos.push(...await cerosEnMl(businessId, skus));
+  return { eliminadas: hechas.length, fallidas, apartadas, avisos };
 }
 
 /*
@@ -81,4 +118,4 @@ async function cerosEnMl(businessId, skus) {
   return avisos;
 }
 
-module.exports = { darDeBaja, cerosEnMl };
+module.exports = { darDeBaja, darDeBajaLote, cerosEnMl };

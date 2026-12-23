@@ -7,7 +7,7 @@ const { ilikeOperator, citar } = require('../utils/sqlHelpers');
 const { exportProductsXlsx, importProductsXlsx } = require('../services/productExcelService');
 const { generarCatalogoXlsx } = require('../services/catalogoService');
 const { exigirCupo } = require('../services/planService');
-const { darDeBaja, cerosEnMl } = require('../services/bajaVarianteService');
+const { darDeBaja, darDeBajaLote, cerosEnMl } = require('../services/bajaVarianteService');
 const skuService = require('../services/skuService');
 const telaSrv = require('../services/telaService');
 const { generarEtiquetas, asignarCodigosInternos, ASIGNAN_CODIGO, TIPOS_CODIGO, digitoEan } = require('../services/labelService');
@@ -650,6 +650,17 @@ const pausarVariante = async (req, res, next) => {
   } catch (error) { next(error); }
 };
 
+// El tope de INTEGER: un id más grande no es "inexistente", es un 500 de la base.
+const idsDeVariantesOk = (ids) => Array.isArray(ids) && ids.length > 0 && ids.length <= 500
+  && ids.every((x) => Number.isInteger(x) && x > 0 && x <= 2147483647);
+
+// Las variantes activas del negocio entre los ids pedidos; los ajenos, inexistentes o dados de baja no vienen.
+const variantesDelNegocio = (businessId, variantIds, { completas = false } = {}) => ProductVariant.findAll({
+  where: { id: [...new Set(variantIds)], activo: true },
+  include: [{ model: Product, as: 'producto', where: { businessId }, ...(completas ? {} : { attributes: [] }) }],
+  ...(completas ? {} : { attributes: ['id', 'sku'] }),
+});
+
 /*
  * PUT /api/products/variants/pausa  { variantIds: [..], pausado: true|false }
  * Lo mismo que `pausarVariante`, para varias a la vez (hasta 500). Los ids que no son del negocio se ignoran y se cuentan aparte.
@@ -658,13 +669,8 @@ const pausarVariantes = async (req, res, next) => {
   try {
     const { variantIds, pausado } = req.body || {};
     if (typeof pausado !== 'boolean') return res.status(400).json({ message: 'Falta "pausado" (true o false).' });
-    if (!Array.isArray(variantIds) || !variantIds.length || variantIds.length > 500 || !variantIds.every((x) => Number.isInteger(x) && x > 0))
-      return res.status(400).json({ message: 'Mandá entre 1 y 500 variantes.' });
-    const variantes = await ProductVariant.findAll({
-      where: { id: [...new Set(variantIds)], activo: true },
-      include: [{ model: Product, as: 'producto', where: { businessId: req.auth.businessId }, attributes: [] }],
-      attributes: ['id', 'sku'],
-    });
+    if (!idsDeVariantesOk(variantIds)) return res.status(400).json({ message: 'Mandá entre 1 y 500 variantes.' });
+    const variantes = await variantesDelNegocio(req.auth.businessId, variantIds);
     if (variantes.length) await ProductVariant.update({ pausado }, { where: { id: variantes.map((v) => v.id) } });
     const avisos = await avisarPausa(req.auth.businessId, variantes, pausado);
     res.json({ pausado, cambiadas: variantes.length, ignoradas: new Set(variantIds).size - variantes.length, avisos });
@@ -1015,6 +1021,46 @@ const deleteVariant = async (req, res, next) => {
     if (!variant || !variant.activo || variant.producto.businessId !== req.auth.businessId)
       return res.status(404).json({ message: 'Variante no encontrada.' });
     res.json(await darDeBaja(variant, { businessId: req.auth.businessId, employeeId: req.auth.employeeId || null }));
+  } catch (error) { next(error); }
+};
+
+/*
+ * PUT /api/products/variants/masivo  { variantIds: [..], stockMinimo?, margenMl? }
+ * Fija el mismo stock mínimo y/o margen de ML a varias variantes. Lo ausente no se toca; los ids que no son del
+ * negocio se ignoran y se cuentan aparte.
+ */
+const editarVariantesMasivo = async (req, res, next) => {
+  try {
+    const { variantIds, stockMinimo, margenMl } = req.body || {};
+    if (!idsDeVariantesOk(variantIds)) return res.status(400).json({ message: 'Mandá entre 1 y 500 variantes.' });
+    const patch = {};
+    for (const [campo, valor, nombre] of [['stockMinimo', stockMinimo, 'El stock mínimo'], ['margenMl', margenMl, 'El margen de Mercado Libre']]) {
+      if (valor === undefined) continue;
+      if (!Number.isInteger(valor) || valor < 0 || valor > 100000)
+        return res.status(400).json({ message: `${nombre} tiene que ser un número entero, de 0 en adelante.` });
+      patch[campo] = valor;
+    }
+    if (!Object.keys(patch).length) return res.status(400).json({ message: 'Mandá el stock mínimo o el margen de Mercado Libre.' });
+    const variantes = await variantesDelNegocio(req.auth.businessId, variantIds);
+    if (variantes.length) await ProductVariant.update(patch, { where: { id: variantes.map((v) => v.id) } });
+    // El stock mínimo no cambia lo publicado; el margen sí.
+    if (patch.margenMl !== undefined) await require('../services/stockService').avisarLote(req.auth.businessId, variantes);
+    res.json({ cambiadas: variantes.length, ignoradas: new Set(variantIds).size - variantes.length });
+  } catch (error) { next(error); }
+};
+
+/*
+ * POST /api/products/variants/eliminar  { variantIds: [..] }
+ * Lo mismo que `deleteVariant`, para varias a la vez (hasta 500) y con UN solo recorrido de Mercado Libre. Una que no
+ * se puede (parte de un pack activo) va a `fallidas` y no frena a las demás.
+ */
+const eliminarVariantes = async (req, res, next) => {
+  try {
+    const { variantIds } = req.body || {};
+    if (!idsDeVariantesOk(variantIds)) return res.status(400).json({ message: 'Mandá entre 1 y 500 variantes.' });
+    const variantes = await variantesDelNegocio(req.auth.businessId, variantIds, { completas: true });
+    const r = await darDeBajaLote(variantes, { businessId: req.auth.businessId, employeeId: req.auth.employeeId || null });
+    res.json({ ...r, ignoradas: new Set(variantIds).size - variantes.length });
   } catch (error) { next(error); }
 };
 
@@ -2764,4 +2810,4 @@ const stockARegularizar = async (req, res, next) => {
   } catch (error) { next(error); }
 };
 
-module.exports = { ajustesEtiquetas, cambiarAjustesEtiquetas, getProducts, buscarVariantes, stockARegularizar, agregarVariantesMasivo, getProductPadreBySkuVariante, getProduct, createProduct, crearOtraTela, updateProduct, pausarProducto, pausarVariante, pausarVariantes, deleteProduct, addVariant, updateVariant, deleteVariant, adjustStock, getVariantMovements, getStockMovements, getStockPorLocal, getProductosPorLocal, getVariantesPorLocal, transferirStock, getIngresosDelDia, scanLote, ajusteMasivo, preciosMasivo, preciosPorcentaje, preciosHistorial, preciosHistorialDetalle, generarEtiquetasPdf, exportProducts, exportCatalogo, importProducts, scanLookup, scanAdjustStock };
+module.exports = { ajustesEtiquetas, cambiarAjustesEtiquetas, getProducts, buscarVariantes, stockARegularizar, agregarVariantesMasivo, getProductPadreBySkuVariante, getProduct, createProduct, crearOtraTela, updateProduct, pausarProducto, pausarVariante, pausarVariantes, editarVariantesMasivo, eliminarVariantes, deleteProduct, addVariant, updateVariant, deleteVariant, adjustStock, getVariantMovements, getStockMovements, getStockPorLocal, getProductosPorLocal, getVariantesPorLocal, transferirStock, getIngresosDelDia, scanLote, ajusteMasivo, preciosMasivo, preciosPorcentaje, preciosHistorial, preciosHistorialDetalle, generarEtiquetasPdf, exportProducts, exportCatalogo, importProducts, scanLookup, scanAdjustStock };
