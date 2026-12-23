@@ -408,6 +408,9 @@ export default function StockPage() {
                     <p className="font-medium text-ink-900">{g.title}</p>
                     <div className="mt-1 flex flex-wrap items-center gap-1.5">
                       <span className="tag-chip">{g.skuAgrupador}</span>
+                      {g.pausado
+                        ? <span className="tag-chip" title="Pausado a mano: sale con 0 en todos los canales">Pausado</span>
+                        : g.variants.some((v) => v.pausado) && <span className="tag-chip" title="Variantes pausadas a mano: salen con 0 en todos los canales">{g.variants.filter((v) => v.pausado).length} pausada{g.variants.filter((v) => v.pausado).length === 1 ? "" : "s"}</span>}
                       {g.tela && <span className="rounded-full bg-paper-200 px-2 py-0.5 text-[11px] font-medium text-ink-800" title="Tela">{g.tela}</span>}
                       {/*
                         * Si está publicado en Mercado Libre, en qué cuenta y hasta dónde.
@@ -463,6 +466,7 @@ export default function StockPage() {
                               </td>
                               <td className="whitespace-nowrap px-3 py-2">
                                 <span className="tag-chip">{v.sku}</span>
+                                {v.pausado && <span className="tag-chip ml-1.5" title="Pausada a mano: sale con 0 en todos los canales">Pausada</span>}
                                 <EanDeVariante id={v.id} codigoBarras={v.codigoBarras} />
                               </td>
                               <td className="px-3 py-2">
