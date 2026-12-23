@@ -93,7 +93,7 @@ async function cantidadesPublicables(businessId, locales, variantes, { colchon =
     // despachar, y mandarlo a ML sería pedirle que ofrezca deuda.
     const hay = Math.max(0, disponible.get(v.id) || 0);
     // El colchón es de la cuenta (no de la variante): unidades que quedan para la cuenta principal.
-    const pausada = productosPausados.has(v.productId)
+    const pausada = productosPausados.has(v.productId) || Boolean(v.pausado)
       || (Boolean(cuentaId) && String(v.pausadoEnMl || '').split(',').includes(`mercadolibre:${cuentaId}`));
     salida.set(v.id, { disponible: hay, margen, cantidad: pausada ? 0 : Math.max(0, hay - margen - colchon), pausada });
   }

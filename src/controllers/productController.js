@@ -602,6 +602,24 @@ const pausarProducto = async (req, res, next) => {
 };
 
 /*
+ * PUT /api/products/variants/:variantId/pausa  { pausado: true|false }
+ *
+ * Pausa a mano UNA variante en todos los canales: sale en 0 aunque tenga stock. No es lo mismo que no tener
+ * stock (eso se repone y vuelve solo): ésta es para lo que ya no se vende y se reactiva a mano.
+ */
+const pausarVariante = async (req, res, next) => {
+  try {
+    if (typeof req.body.pausado !== 'boolean') return res.status(400).json({ message: 'Falta "pausado" (true o false).' });
+    const variant = await ProductVariant.findByPk(req.params.variantId, { include: [{ model: Product, as: 'producto' }] });
+    if (!variant || !variant.activo || variant.producto.businessId !== req.auth.businessId)
+      return res.status(404).json({ message: 'Variante no encontrada.' });
+    await variant.update({ pausado: req.body.pausado });
+    await require('../services/stockService').avisarLote(req.auth.businessId, [variant]);
+    res.json({ id: variant.id, pausado: variant.pausado });
+  } catch (error) { next(error); }
+};
+
+/*
  * El título de la versión en otra tela: si el original nombra su tela se cambia
  * por la nueva ("Buzo Oslo frizado" → "Buzo Oslo rústico"), y si no, se agrega
  * al final. Es lo que se ve en el listado, en el punto de venta y en Mercado Libre.
@@ -2693,4 +2711,4 @@ const stockARegularizar = async (req, res, next) => {
   } catch (error) { next(error); }
 };
 
-module.exports = { ajustesEtiquetas, cambiarAjustesEtiquetas, getProducts, buscarVariantes, stockARegularizar, agregarVariantesMasivo, getProductPadreBySkuVariante, getProduct, createProduct, crearOtraTela, updateProduct, pausarProducto, deleteProduct, addVariant, updateVariant, deleteVariant, adjustStock, getVariantMovements, getStockMovements, getStockPorLocal, getProductosPorLocal, getVariantesPorLocal, transferirStock, getIngresosDelDia, scanLote, ajusteMasivo, preciosMasivo, preciosPorcentaje, preciosHistorial, preciosHistorialDetalle, generarEtiquetasPdf, exportProducts, exportCatalogo, importProducts, scanLookup, scanAdjustStock };
+module.exports = { ajustesEtiquetas, cambiarAjustesEtiquetas, getProducts, buscarVariantes, stockARegularizar, agregarVariantesMasivo, getProductPadreBySkuVariante, getProduct, createProduct, crearOtraTela, updateProduct, pausarProducto, pausarVariante, deleteProduct, addVariant, updateVariant, deleteVariant, adjustStock, getVariantMovements, getStockMovements, getStockPorLocal, getProductosPorLocal, getVariantesPorLocal, transferirStock, getIngresosDelDia, scanLote, ajusteMasivo, preciosMasivo, preciosPorcentaje, preciosHistorial, preciosHistorialDetalle, generarEtiquetasPdf, exportProducts, exportCatalogo, importProducts, scanLookup, scanAdjustStock };

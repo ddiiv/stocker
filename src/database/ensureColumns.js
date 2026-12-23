@@ -135,6 +135,8 @@ const COLUMNAS_ESPERADAS = {
     sincronizadoEn:  { type: DataTypes.DATE, allowNull: true },
     // Cuentas de ML donde se mantiene en 0 a pedido (pausa desde Stocker).
     pausadoEnMl:     { type: DataTypes.STRING(120), allowNull: true },
+    // Pausa manual de esta variante en todos los canales (ya no se vende). Distinta de no tener stock.
+    pausado:         { type: DataTypes.BOOLEAN, allowNull: true, defaultValue: false },
     /*
      * Si esta variante es un pack. Un pack no lleva stock propio: lo lleva lo
      * que tiene adentro. Ver el modelo y packService.

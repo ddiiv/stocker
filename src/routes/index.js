@@ -711,6 +711,7 @@ r.post  ('/products/:id/variants',                        requireAuth, requirePe
 // Alta por combinatoria desde la tabla maestra de variantes. Sin `confirmar`
 // sólo devuelve el plan, así la pantalla muestra exactamente lo que va a grabar.
 r.post  ('/products/:id/variants/masivo',                 requireAuth, requirePermission('stock','editar'), productCtrl.agregarVariantesMasivo);
+r.put   ('/products/variants/:variantId/pausa',           requireAuth, requirePermission('stock','editar'), productCtrl.pausarVariante);
 r.put   ('/products/variants/:variantId',                 requireAuth, requirePermission('stock','editar'), productCtrl.updateVariant);
 r.delete('/products/variants/:variantId',                 requireAuth, requirePermission('stock','editar'), productCtrl.deleteVariant);
 r.patch ('/products/variants/:variantId/stock',           requireAuth, requirePermission('stock','editar'), productCtrl.adjustStock);

@@ -43,6 +43,23 @@ const chk = (t, c) => { if (c) { console.log(`  \x1b[32m✓\x1b[0m ${t}`); ok++;
   const despues = await cantidadesPublicables(b.id, locales, variantes);
   chk('reactivado: vuelve la cantidad de antes', delProducto.every((v) => despues.get(v.id).cantidad === antes.get(v.id).cantidad));
 
+  // Pausa de UNA variante: sólo ella sale en 0, el resto del producto sigue.
+  const hermana = delProducto.find((v) => v.id !== conStock.id && antes.get(v.id).cantidad > 0);
+  try {
+    await ProductVariant.update({ pausado: true }, { where: { id: conStock.id } });
+    const vs = await variantesPublicables(b.id, { soloActivas: true });
+    const pv = await cantidadesPublicables(b.id, locales, vs);
+    chk('variante pausada: sale en 0 aunque tenga stock', pv.get(conStock.id).cantidad === 0 && pv.get(conStock.id).pausada === true);
+    chk('variante pausada: las hermanas siguen igual', !hermana || pv.get(hermana.id).cantidad === antes.get(hermana.id).cantidad);
+    const fila2 = await VariantStock.findOne({ where: { productVariantId: conStock.id, locationId: locales.map((l) => l.id) } });
+    const may2 = await stockDelLocal({ businessId: b.id, local: fila2.locationId });
+    chk('variante pausada: el mayorista también la ve en 0', may2.stock.find((s) => s.sku === conStock.sku)?.cantidad === 0);
+  } finally {
+    await ProductVariant.update({ pausado: false }, { where: { id: conStock.id } });
+  }
+  const fin = await cantidadesPublicables(b.id, locales, await variantesPublicables(b.id, { soloActivas: true }));
+  chk('variante reactivada: vuelve su cantidad', fin.get(conStock.id).cantidad === antes.get(conStock.id).cantidad);
+
   console.log(`\nPasaron: ${ok}   Fallaron: ${ko}`);
   process.exit(ko ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });
