@@ -709,6 +709,8 @@ r.delete('/products/:id/video',                             requireAuth, require
 r.post  ('/products/:id/video/mercadolibre',                requireAuth, requirePermission('integraciones','editar'), subidaFotosLimiter, videoCtrl.enviarAMl);
 r.get   ('/products/:id',                                 requireAuth, requirePermission('stock','ver'),    productCtrl.getProduct);
 r.post  ('/products',                                     requireAuth, requirePermission('stock','editar'), productCtrl.createProduct);
+// Antes de '/products/:id': si no, 'pausa' entraría como :id.
+r.put   ('/products/pausa',                                 requireAuth, requirePermission('stock','editar'), productCtrl.pausarProductos);
 r.put   ('/products/:id',                                 requireAuth, requirePermission('stock','editar'), productCtrl.updateProduct);
 // Antes de '/products/:id/pausa': si no, 'variants' entraría como :id.
 r.put   ('/products/variants/pausa',                        requireAuth, requirePermission('stock','editar'), productCtrl.pausarVariantes);

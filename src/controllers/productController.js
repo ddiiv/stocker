@@ -678,6 +678,26 @@ const pausarVariantes = async (req, res, next) => {
 };
 
 /*
+ * PUT /api/products/pausa  { productIds: [..], pausado: true|false }
+ * Lo mismo que `pausarProducto`, para varios productos a la vez (hasta 500) y con un solo aviso a los canales. Los que no son del negocio se ignoran y se cuentan aparte.
+ */
+const pausarProductos = async (req, res, next) => {
+  try {
+    const { productIds, pausado } = req.body || {};
+    if (typeof pausado !== 'boolean') return res.status(400).json({ message: 'Falta "pausado" (true o false).' });
+    if (!idsDeVariantesOk(productIds)) return res.status(400).json({ message: 'Mandá entre 1 y 500 productos.' });
+    const productos = await Product.findAll({ where: { id: [...new Set(productIds)], businessId: req.auth.businessId }, attributes: ['id'] });
+    let avisos = [];
+    if (productos.length) {
+      const ids = productos.map((p) => p.id);
+      await Product.update({ pausado }, { where: { id: ids } });
+      avisos = await avisarPausa(req.auth.businessId, await ProductVariant.findAll({ where: { productId: ids }, attributes: ['id', 'sku'] }), pausado);
+    }
+    res.json({ pausado, cambiados: productos.length, ignorados: new Set(productIds).size - productos.length, avisos });
+  } catch (error) { next(error); }
+};
+
+/*
  * El título de la versión en otra tela: si el original nombra su tela se cambia
  * por la nueva ("Buzo Oslo frizado" → "Buzo Oslo rústico"), y si no, se agrega
  * al final. Es lo que se ve en el listado, en el punto de venta y en Mercado Libre.
@@ -2810,4 +2830,4 @@ const stockARegularizar = async (req, res, next) => {
   } catch (error) { next(error); }
 };
 
-module.exports = { ajustesEtiquetas, cambiarAjustesEtiquetas, getProducts, buscarVariantes, stockARegularizar, agregarVariantesMasivo, getProductPadreBySkuVariante, getProduct, createProduct, crearOtraTela, updateProduct, pausarProducto, pausarVariante, pausarVariantes, editarVariantesMasivo, eliminarVariantes, deleteProduct, addVariant, updateVariant, deleteVariant, adjustStock, getVariantMovements, getStockMovements, getStockPorLocal, getProductosPorLocal, getVariantesPorLocal, transferirStock, getIngresosDelDia, scanLote, ajusteMasivo, preciosMasivo, preciosPorcentaje, preciosHistorial, preciosHistorialDetalle, generarEtiquetasPdf, exportProducts, exportCatalogo, importProducts, scanLookup, scanAdjustStock };
+module.exports = { ajustesEtiquetas, cambiarAjustesEtiquetas, getProducts, buscarVariantes, stockARegularizar, agregarVariantesMasivo, getProductPadreBySkuVariante, getProduct, createProduct, crearOtraTela, updateProduct, pausarProducto, pausarProductos, pausarVariante, pausarVariantes, editarVariantesMasivo, eliminarVariantes, deleteProduct, addVariant, updateVariant, deleteVariant, adjustStock, getVariantMovements, getStockMovements, getStockPorLocal, getProductosPorLocal, getVariantesPorLocal, transferirStock, getIngresosDelDia, scanLote, ajusteMasivo, preciosMasivo, preciosPorcentaje, preciosHistorial, preciosHistorialDetalle, generarEtiquetasPdf, exportProducts, exportCatalogo, importProducts, scanLookup, scanAdjustStock };

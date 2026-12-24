@@ -86,6 +86,26 @@ const chk = (t, c) => { if (c) { console.log(`  \x1b[32m✓\x1b[0m ${t}`); ok++;
   chk('masiva: ids no numéricos → 400', (await llamar({ variantIds: ['1; DROP'], pausado: true })).status === 400);
   chk('masiva: sin "pausado" → 400', (await llamar({ variantIds: dos })).status === 400);
 
+  // Pausa masiva de productos: todas sus variantes salen en 0 con UN producto marcado, y vuelven al reactivar.
+  const llamarProductos = async (body, businessId = b.id) => {
+    let status = 200, json;
+    const res = { status(c) { status = c; return res; }, json(j) { json = j; return res; } };
+    await ctrl.pausarProductos({ auth: { businessId }, body }, res, (e) => { throw e; });
+    return { status, json };
+  };
+  try {
+    const rp = await llamarProductos({ productIds: [productoId, 999999999], pausado: true });
+    chk('productos: pausa el pedido y cuenta el ignorado', rp.json.cambiados === 1 && rp.json.ignorados === 1);
+    const pp = await cantidadesPublicables(b.id, locales, variantes);
+    chk('productos: todas sus variantes salen en 0', delProducto.every((v) => pp.get(v.id).cantidad === 0 && pp.get(v.id).pausada));
+    chk('productos: otro negocio no lo toca', (await llamarProductos({ productIds: [productoId], pausado: false }, -1)).json.cambiados === 0 && (await Product.findByPk(productoId)).pausado === true);
+    await llamarProductos({ productIds: [productoId], pausado: false });
+    const pf = await cantidadesPublicables(b.id, locales, variantes);
+    chk('productos: reactivado vuelve su cantidad', delProducto.every((v) => pf.get(v.id).cantidad === antes.get(v.id).cantidad));
+  } finally { await Product.update({ pausado: false }, { where: { id: productoId } }); }
+  chk('productos: lista vacía → 400', (await llamarProductos({ productIds: [], pausado: true })).status === 400);
+  chk('productos: sin "pausado" → 400', (await llamarProductos({ productIds: [productoId] })).status === 400);
+
   // La ruta del mayorista que no pide local: lo pausado llega aunque no haya local elegido ni fila de stock.
   const lista = async () => (await pausadosPortal({ businessId: b.id })).pausados;
   const base = await lista();

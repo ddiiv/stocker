@@ -277,6 +277,34 @@ const pub = (id, sku, cant = 0) => ({ id, title: `Pub ${id}`, seller_custom_fiel
     chk('con sólo "ver" stock: 403 en las dos rutas', [403, 403], [(await api(soloVer, 'PUT', '/products/variants/masivo', { variantIds: [1], stockMinimo: 1 })).status, (await api(soloVer, 'POST', '/products/variants/eliminar', { variantIds: [1] })).status]);
     const real = await api(duenio, 'PUT', '/products/variants/masivo', { variantIds: [P4.vs[0].id], stockMinimo: 4 });
     chk('el dueño lo hace de verdad', [200, 1, 4], [real.status, real.json?.cambiadas, (await fila(P4.vs[0])).stockMinimo]);
+
+    tit('9. PRODUCTO ENTERO MARCADO (todas sus variantes): PAUSAR, REACTIVAR, STOCK MÍNIMO Y ELIMINAR');
+    const P5 = await mkProducto(`${PREFIJO}5`, 3);
+    const P6 = await mkProducto(`${PREFIJO}6`, 1);
+    const ids5 = P5.vs.map((v) => v.id);
+    const prod = async (P) => (await Product.findByPk(P.p.id)).pausado;
+    const pausadas = async (P) => (await Promise.all(P.vs.map(fila))).map((v) => v.pausado);
+    const r9 = await api(duenio, 'PUT', '/products/pausa', { productIds: [P5.p.id, 999999999], pausado: true });
+    chk('PUT /products/pausa por HTTP: 200 (no lo toma /products/:id) y cuenta la ignorada', [200, 1, 1], [r9.status, r9.json?.cambiados, r9.json?.ignorados]);
+    chk('el producto marcado queda pausado y no los otros', [true, false], [await prod(P5), await prod(P6)]);
+    chk('sus variantes no se tocan (la pausa del producto las pone en 0 en los canales)', [false, false, false], await pausadas(P5));
+    const r9b = await api(duenio, 'PUT', '/products/pausa', { productIds: [P5.p.id], pausado: false });
+    chk('reactivar el producto: vuelve a no estar pausado', [200, false], [r9b.status, await prod(P5)]);
+    chk('sin "pausado": 400', 400, (await api(duenio, 'PUT', '/products/pausa', { productIds: [P5.p.id] })).status);
+    chk('lista vacía: 400', 400, (await api(duenio, 'PUT', '/products/pausa', { productIds: [], pausado: true })).status);
+    chk('ids no numéricos: 400', 400, (await api(duenio, 'PUT', '/products/pausa', { productIds: ['1; DROP'], pausado: true })).status);
+    chk('sin sesión: 401; con sólo "ver": 403', [401, 403], [(await api({}, 'PUT', '/products/pausa', { productIds: [1], pausado: true })).status, (await api(soloVer, 'PUT', '/products/pausa', { productIds: [1], pausado: true })).status]);
+    const ajeno = await llamar(ctrl.pausarProductos, { productIds: [P5.p.id], pausado: true }, -1);
+    chk('otro negocio: no toca nada', [0, 1, false], [ajeno.json.cambiados, ajeno.json.ignorados, await prod(P5)]);
+    // Reactivar un producto pausado entero junto con sus variantes pausadas a mano (lo que manda la barra).
+    await P5.p.update({ pausado: true }); await ProductVariant.update({ pausado: true }, { where: { id: ids5[0] } });
+    await llamar(ctrl.pausarProductos, { productIds: [P5.p.id], pausado: false });
+    await llamar(ctrl.pausarVariantes, { variantIds: ids5, pausado: false });
+    chk('reactivar todo el producto: se levantan la pausa del producto y la de sus variantes', [false, [false, false, false]], [await prod(P5), await pausadas(P5)]);
+    const r9c = await llamar(ctrl.editarVariantesMasivo, { variantIds: ids5, stockMinimo: 6 });
+    chk('stock mínimo a las 3 variantes del producto', [3, [6, 6, 6]], [r9c.json.cambiadas, (await Promise.all(P5.vs.map(fila))).map((v) => v.stockMinimo)]);
+    const r9d = await llamar(ctrl.eliminarVariantes, { variantIds: ids5 });
+    chk('eliminar las 3 variantes del producto', [3, 0, [false, false, false]], [r9d.json.eliminadas, r9d.json.fallidas.length, (await Promise.all(P5.vs.map(fila))).map((v) => v.activo)]);
   } catch (e) {
     console.log('\x1b[31mEXPLOTÓ\x1b[0m', e);
     ko++;
