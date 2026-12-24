@@ -21,6 +21,7 @@ import { fetchTelas } from "../services/telaService";
 import { suggestSku } from "../services/skuService";
 import { resumenFotos, fotosDeGrupo } from "../services/fotoService";
 import { getMlCuentas, pausarMl, cuentasDeMarca } from "../services/mercadolibreService";
+import { productosCompletos } from "../utils/accionesMasivas";
 
 const POR_PAGINA = 50;
 
@@ -89,6 +90,9 @@ export default function StockPage() {
       return n;
     });
   }
+  const completos = productosCompletos(groups, (id) => seleccion.has(id));
+  // Quien scrollea es el <main> del layout, no la ventana: sin esto el aviso o el error de una acción queda fuera de la vista.
+  const arriba = () => document.querySelector("main")?.scrollTo({ top: 0, behavior: "smooth" });
   const marcadasDe = (variantes) => variantes.filter((v) => seleccion.has(v.id)).length;
 
   // Lo que se está mirando AHORA: la pausa tarda y, al volver, hay que recargar con la búsqueda y la página de ese momento, no las del clic.
@@ -102,7 +106,7 @@ export default function StockPage() {
       const r = await pausarMl(cuentaId, variantes.map((v) => v.id), pausar);
       const dicho = [...new Set([...(r.avisos || []), ...(r.omitidas || []).map((o) => o.motivo)])];
       setAviso(`${nombre}: ${r.cambiadas.length} variante(s) ${pausar ? "pausada(s)" : "reanudada(s)"}.${dicho.length ? ` ${dicho.join(" ")}` : ""}`);
-      window.scrollTo({ top: 0, behavior: "smooth" });
+      arriba();
       const ahora = vista.current;
       await load(ahora.search, ahora.catalogo, ahora.filtros, ahora.page);
     } catch (e) {
@@ -122,14 +126,14 @@ export default function StockPage() {
   }
   function accionHecha(mensaje) {
     setSeleccion(new Set()); setAviso(mensaje);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    arriba();
     recargar();
   }
   function accionCortada(mensaje) {
     recargar();
     setAviso("");
     setError(mensaje); // después de recargar: `load` limpia el error al empezar
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    arriba();
   }
 
   function filtrar(cambio) {
@@ -464,7 +468,7 @@ export default function StockPage() {
                       <span className="tag-chip">{g.skuAgrupador}</span>
                       {g.pausado
                         ? <span className="tag-chip" title="Pausado a mano: sale con 0 en todos los canales">Pausado</span>
-                        : g.variants.some((v) => v.pausado) && <span className="tag-chip" title="Variantes pausadas a mano: salen con 0 en todos los canales">{g.variants.filter((v) => v.pausado).length} pausada{g.variants.filter((v) => v.pausado).length === 1 ? "" : "s"}</span>}
+                        : g.variants.some((v) => v.pausado || v.productoPausado) && <span className="tag-chip" title="Variantes pausadas a mano: salen con 0 en todos los canales">{g.variants.filter((v) => v.pausado || v.productoPausado).length} pausada{g.variants.filter((v) => v.pausado || v.productoPausado).length === 1 ? "" : "s"}</span>}
                       {g.tela && <span className="rounded-full bg-paper-200 px-2 py-0.5 text-[11px] font-medium text-ink-800" title="Tela">{g.tela}</span>}
                       {/*
                         * Si está publicado en Mercado Libre, en qué cuenta y hasta dónde.
@@ -554,6 +558,7 @@ export default function StockPage() {
       {!loading && puedeSeleccionar && seleccionadas.length > 0 && (
         <BarraAccionesStock
           variantes={seleccionadas}
+          completos={completos}
           puedeCuentas={canEdit(user, "integraciones") && cuentasMl?.length >= 2}
           onLimpiar={() => setSeleccion(new Set())}
           onHecho={accionHecha}

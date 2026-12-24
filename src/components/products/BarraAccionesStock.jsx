@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { pausarVariantes, eliminarVariantes } from "../../services/productService";
+import { pausarVariantes, pausarProductos, eliminarVariantes } from "../../services/productService";
 import { enTandas } from "../../utils/tandas";
-import { corte } from "../../utils/accionesMasivas";
+import { planPausa } from "../../utils/accionesMasivas";
 import MasivoPrecioModal from "./MasivoPrecioModal";
 import MasivoStockModal from "./MasivoStockModal";
 import MasivoCuentasMlModal from "./MasivoCuentasMlModal";
@@ -11,31 +11,35 @@ const TANDA_BAJAS = 100;
 
 /*
  * Acciones sobre las variantes marcadas en el listado de Stock. `variantes` son las que se ven en la página
- * (con su `productId`, `pausado` y `productoPausado`). Cada acción avisa al terminar con `onHecho(mensaje)`, o con
+ * (con su `productId`, `pausado` y `productoPausado`); `completos`, los productos marcados con todas sus variantes. Cada acción avisa al terminar con `onHecho(mensaje)`, o con
  * `onError(mensaje)` si se cortó, y la página recarga en los dos casos.
  */
-export default function BarraAccionesStock({ variantes, puedeCuentas, onLimpiar, onHecho, onError }) {
+export default function BarraAccionesStock({ variantes, completos, puedeCuentas, onLimpiar, onHecho, onError }) {
   const [modal, setModal] = useState(null); // "precio" | "stock" | "cuentas"
   const [trabajando, setTrabajando] = useState(false);
   const productos = new Set(variantes.map((v) => v.productId)).size;
 
   async function pausar(pausar) {
-    // Sólo las que cambian: reactivar algo que no estaba pausado avisaría en falso que quedó en 0 en las cuentas sin sincronización.
-    const ids = variantes.filter((v) => v.pausado !== pausar).map((v) => v.id);
-    if (!ids.length) return onHecho(pausar ? "Ya estaban pausadas." : "Ya estaban activas.");
-    if (pausar && !confirm(`¿Pausar ${ids.length} variante(s)?\n\nSalen con 0 en todos los canales aunque tengan stock, hasta que las reactives.`)) return;
+    const { productIds, variantIds, siguenEnCero } = planPausa(variantes, completos, pausar);
+    const enCero = siguenEnCero ? `${siguenEnCero} variante(s) siguen en 0 porque su producto está pausado entero: marcalo completo y reactivá, o reactivalo desde su ficha.` : "";
+    if (!productIds.length && !variantIds.length) return onHecho([pausar ? "Ya estaban pausadas." : "Ya estaban activas.", enCero].filter(Boolean).join("\n"));
+    const que = [productIds.length && `${productIds.length} producto(s)`, variantIds.length && `${variantIds.length} variante(s)`].filter(Boolean).join(" y ");
+    if (pausar && !confirm(`¿Pausar ${que}?\n\nSalen con 0 en todos los canales aunque tengan stock, hasta que los reactives.`)) return;
     setTrabajando(true);
     const avisos = [];
+    let hechas = 0;
     try {
-      await enTandas(ids, 500, async (tanda) => { const r = await pausarVariantes(tanda, pausar); avisos.push(...(r?.avisos || [])); });
-      const enProductoPausado = pausar ? 0 : variantes.filter((v) => v.pausado && v.productoPausado).length;
+      await enTandas(productIds, 500, async (tanda) => { const r = await pausarProductos(tanda, pausar); hechas += r.cambiados; avisos.push(...(r?.avisos || [])); });
+      await enTandas(variantIds, 500, async (tanda) => { const r = await pausarVariantes(tanda, pausar); hechas += r.cambiadas; avisos.push(...(r?.avisos || [])); });
       onHecho([
-        `${ids.length} variante(s) ${pausar ? "pausada(s)" : "reactivada(s)"}.`,
-        enProductoPausado && `${enProductoPausado} siguen en 0 porque su producto está pausado entero: reactivalo desde su ficha.`,
+        `${que} ${pausar ? "pausado(s)" : "reactivado(s)"}.`,
+        hechas < productIds.length + variantIds.length && "Alguno ya no existía y no se tocó.",
+        enCero,
         ...new Set(avisos),
       ].filter(Boolean).join("\n"));
     } catch (e) {
-      onError(corte(e, ids.length, "No se pudo cambiar la pausa.").mensaje);
+      const total = productIds.length + variantIds.length, motivo = e.response?.data?.message || "No se pudo cambiar la pausa.";
+      onError(hechas ? `Se cortó: se hicieron ${hechas} de ${total}. ${motivo}` : motivo);
     } finally {
       setTrabajando(false);
     }

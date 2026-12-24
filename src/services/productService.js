@@ -85,7 +85,7 @@ function groupBySkuAgrupador(products) {
       // Las cuentas de ML donde está pausada desde Stocker, con el mismo formato que sincronizadoCon.
       pausadoEnMl: v.pausadoEnMl || null,
       pausado: Boolean(v.pausado),
-      // Por el producto entero: un grupo puede juntar varios productos ("en otra tela") y `group.pausado` sale sólo del primero.
+      // Por el producto entero: un grupo puede juntar varios productos y pausarse uno solo.
       productoPausado: Boolean(p.pausado),
       /*
        * El precio de la variante si lo tiene; si no, el del producto.
@@ -112,6 +112,8 @@ function groupBySkuAgrupador(products) {
     const precios = g.variants.map((v) => v.precio).filter(Boolean);
     return {
       ...g,
+      // Con varios productos en el grupo está pausado sólo si lo están todos los que tienen variantes, no si lo está el primero.
+      pausado: g.variants.length ? g.variants.every((v) => v.productoPausado) : g.pausado,
       stockTotal,
       precioDesde: precios.length ? Math.min(...precios) : 0,
       precioHasta: precios.length ? Math.max(...precios) : 0,
@@ -154,8 +156,8 @@ export async function updateProduct(id, payload) {
   return data;
 }
 
-export async function pausarProducto(id, pausado) {
-  const { data } = await http.put(`/products/${id}/pausa`, { pausado });
+export async function pausarProductos(productIds, pausado) {
+  const { data } = await http.put("/products/pausa", { productIds, pausado });
   return data;
 }
 

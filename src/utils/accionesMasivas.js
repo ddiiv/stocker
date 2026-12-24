@@ -68,3 +68,34 @@ export function numero(texto) {
   if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(t)) t = t.replace(/\./g, "");
   return Number(t.replace(",", "."));
 }
+
+/*
+ * Los productos con TODAS sus variantes a la vista marcadas: marcar el producto entero y pausar es pausar el producto
+ * (como el botón de su ficha), no sólo sus variantes. `grupos` son los de la página y `marcada(id)` dice si la variante está marcada.
+ */
+export function productosCompletos(grupos, marcada) {
+  const porProducto = new Map();
+  for (const v of grupos.flatMap((g) => g.variants)) {
+    const e = porProducto.get(v.productId) || { total: 0, marcadas: 0 };
+    e.total++; if (marcada(v.id)) e.marcadas++;
+    porProducto.set(v.productId, e);
+  }
+  return [...porProducto].filter(([, e]) => e.marcadas === e.total).map(([id]) => id);
+}
+
+/*
+ * Qué mandar al pausar o reactivar lo marcado. Un producto completo se pausa entero (sus variantes no se tocan); al
+ * reactivarlo se levantan las dos pausas, la suya y la de sus variantes. Lo marcado a medias va por variante. Sólo lo que
+ * cambia: reactivar algo que no estaba pausado avisaría en falso en las cuentas sin sincronización.
+ * `siguenEnCero` son las variantes que, aun reactivadas, salen en 0 porque su producto sigue pausado entero.
+ */
+export function planPausa(variantes, completos, pausar) {
+  const enteros = new Set(completos);
+  const productos = new Map(); // productId → pausado
+  for (const v of variantes) if (enteros.has(v.productId)) productos.set(v.productId, v.productoPausado);
+  const productIds = [...productos].filter(([, p]) => p !== pausar).map(([id]) => id);
+  const variantIds = variantes.filter((v) => (pausar ? !enteros.has(v.productId) && !v.pausado : v.pausado)).map((v) => v.id);
+  const reactivados = new Set(pausar ? [] : productIds);
+  const siguenEnCero = pausar ? 0 : variantes.filter((v) => v.productoPausado && !reactivados.has(v.productId)).length;
+  return { productIds, variantIds, siguenEnCero };
+}

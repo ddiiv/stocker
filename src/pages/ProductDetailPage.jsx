@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { ArrowLeft, Plus, Trash2 } from "lucide-react";
-import { fetchProductGroups, adjustVariantStock, createVariant, deleteVariant, updateVariant, fetchVariantesPorLocal, pausarProducto, pausarVariante, pausarVariantes } from "../services/productService";
+import { fetchProductGroups, adjustVariantStock, createVariant, deleteVariant, updateVariant, fetchVariantesPorLocal, pausarProductos, pausarVariante, pausarVariantes, eliminarVariantes } from "../services/productService";
 import { mensajeDeError } from "../utils/errores";
 import { suggestSku, skuDisponible } from "../services/skuService";
 import { ordenarVariantes, CRITERIOS } from "../utils/ordenVariantes";
@@ -23,6 +23,9 @@ import FotosProducto from "../components/products/FotosProducto";
 import VideoProducto from "../components/products/VideoProducto";
 import CuentasMlProducto from "../components/products/CuentasMlProducto";
 import { Pause, Play, Shirt, Boxes, History, PencilLine, Check, X, Wand2, Loader2, Tag, ListPlus, Store, MapPin, LayoutGrid } from "lucide-react";
+
+// El back corta a los 30 s: se elimina de a 100 variantes.
+const TANDA_BAJAS = 100;
 
 export default function ProductDetailPage() {
   /*
@@ -111,7 +114,8 @@ export default function ProductDetailPage() {
     const pausar = !group.pausado;
     if (pausar && !window.confirm("¿Pausar el producto? Sale con 0 en todos los canales hasta que lo reactives.")) return;
     try {
-      const r = await pausarProducto(group.productId, pausar);
+      // Todos los productos del grupo: la fila de Stock los muestra (y los pausa) como uno solo.
+      const r = await pausarProductos(fotoProductIds, pausar);
       if (r?.avisos?.length) window.alert(r.avisos.join("\n\n"));
       await load();
     }
@@ -158,6 +162,23 @@ export default function ProductDetailPage() {
       setSeleccion(new Set()); load();
     }
     catch (err) { alert(err.response?.data?.message || "No se pudo cambiar la pausa."); }
+  }
+
+  async function eliminarSeleccion() {
+    const ids = [...seleccion];
+    if (!confirm(`¿Eliminar ${ids.length} variante(s)?\n\nSu stock queda en 0 (lo apartado para pedidos online se conserva) y lo publicado en Mercado Libre también. El historial no se borra. No se puede deshacer.`)) return;
+    let eliminadas = 0;
+    const fallidas = [], avisos = [];
+    try {
+      for (let i = 0; i < ids.length; i += TANDA_BAJAS) {
+        const r = await eliminarVariantes(ids.slice(i, i + TANDA_BAJAS));
+        eliminadas += r.eliminadas; fallidas.push(...(r.fallidas || [])); avisos.push(...(r.avisos || []));
+      }
+    } catch (err) {
+      avisos.push(`${eliminadas ? `Se cortó: se eliminaron ${eliminadas} de ${ids.length}. ` : ""}${err.response?.data?.message || "No se pudo eliminar."}`);
+    }
+    alert([`Se eliminaron ${eliminadas}.`, fallidas.length && `No se eliminaron ${fallidas.length}:\n${fallidas.map((f) => `${f.sku}: ${f.motivo}`).join("\n")}`, ...new Set(avisos)].filter(Boolean).join("\n"));
+    setSeleccion(new Set()); load();
   }
 
   async function handlePausarVariante(variant) {
@@ -373,6 +394,7 @@ export default function ProductDetailPage() {
           <span className="font-medium">{seleccion.size} seleccionada(s)</span>
           <button className="btn-ghost" onClick={() => pausarSeleccion(true)}><Pause size={14} /> Pausar</button>
           <button className="btn-ghost" onClick={() => pausarSeleccion(false)}><Play size={14} /> Reactivar</button>
+          <button className="btn-ghost text-brick-500" onClick={eliminarSeleccion}><Trash2 size={14} /> Eliminar</button>
           <button className="btn-ghost" onClick={() => setSeleccion(new Set())}>Limpiar</button>
         </div>
       )}
@@ -418,7 +440,7 @@ export default function ProductDetailPage() {
               <VariantEditRow key={v.id} variant={v}
                 onAdjust={handleAdjustStock} onDelete={handleDeleteVariant} onPausar={handlePausarVariante}
                 agrupador={group.skuAgrupador} onSaved={load}
-                seleccionada={seleccion.has(v.id)} onSeleccionar={alternarSeleccion} productoPausado={!!group.pausado && v.productId === group.productId}
+                seleccionada={seleccion.has(v.id)} onSeleccionar={alternarSeleccion} productoPausado={v.productoPausado}
                 locales={locales} localesVisibles={localesVisibles}
                 stockLocal={stockDe.get(v.id)}
                 localElegido={localAjuste} puedeEditar={puedeEditar} />

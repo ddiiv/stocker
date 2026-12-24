@@ -1,4 +1,4 @@
-import { precioAjustado, itemsDePrecio, cuentasFinales, corte, numero } from '../src/utils/accionesMasivas.js';
+import { precioAjustado, itemsDePrecio, cuentasFinales, corte, numero, productosCompletos, planPausa } from '../src/utils/accionesMasivas.js';
 import { enTandas } from '../src/utils/tandas.js';
 
 let ok = 0, ko = 0;
@@ -50,6 +50,25 @@ chk('a la mitad: dice cuántas se hicieron', { hechas: 2, mensaje: 'Se cortó: s
   corte({ sinMandar: [3, 4, 5] }, 5, 'Sin red'));
 chk('sin ninguna hecha: sólo el motivo del servidor', { hechas: 0, mensaje: 'Máximo 500' },
   corte({ sinMandar: [1, 2], response: { data: { message: 'Máximo 500' } } }, 2, 'x'));
+
+tit('6. MARCAR EL PRODUCTO ENTERO Y PAUSAR');
+const vv = (id, productId, pausado = false, productoPausado = false) => ({ id, productId, pausado, productoPausado });
+const grupos = [{ variants: [vv(1, 10), vv(2, 10), vv(3, 10)] }, { variants: [vv(4, 20), vv(5, 20)] }];
+chk('producto con todas sus variantes marcadas es completo', [10], productosCompletos(grupos, (id) => [1, 2, 3, 4].includes(id)));
+chk('toda la página marcada: los dos', [10, 20], productosCompletos(grupos, () => true));
+chk('a medias no es completo', [], productosCompletos(grupos, (id) => id === 1));
+const sel = [vv(1, 10), vv(2, 10), vv(3, 10)];
+chk('pausar el producto entero: pausa el producto, no las variantes', { productIds: [10], variantIds: [], siguenEnCero: 0 }, planPausa(sel, [10], true));
+chk('pausar variantes sueltas: por variante', { productIds: [], variantIds: [1, 2, 3], siguenEnCero: 0 }, planPausa(sel, [], true));
+chk('pausar un producto ya pausado: no hay nada que hacer', { productIds: [], variantIds: [], siguenEnCero: 0 },
+  planPausa([vv(1, 10, false, true)], [10], true));
+const entero = [vv(1, 10, false, true), vv(2, 10, false, true)];
+chk('reactivar un producto pausado entero: lo reactiva (antes no mandaba nada)', { productIds: [10], variantIds: [], siguenEnCero: 0 }, planPausa(entero, [10], false));
+chk('reactivar el producto entero también levanta la pausa de sus variantes', { productIds: [10], variantIds: [1], siguenEnCero: 0 },
+  planPausa([vv(1, 10, true, true), vv(2, 10, false, true)], [10], false));
+chk('reactivar a medias un producto pausado entero: avisa que siguen en 0', { productIds: [], variantIds: [], siguenEnCero: 1 },
+  planPausa([vv(1, 10, false, true)], [], false));
+chk('reactivar lo que no estaba pausado: nada', { productIds: [], variantIds: [], siguenEnCero: 0 }, planPausa(sel, [10], false));
 
 tit('NUMERO (precio escrito)');
 for (const [t, e] of [['12.500', 12500], ['12.500,50', 12500.5], ['12500', 12500], ['8,5', 8.5], ['-5', -5], ['', '']]) chk(`"${t}"`, e, numero(t));
